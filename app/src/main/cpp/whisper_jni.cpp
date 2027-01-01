@@ -207,7 +207,6 @@ Java_com_rasd_assistant_voice_WhisperEngine_nativeTranscribe(
     params.max_tokens = 32;          // سقف ضد الهلوسة المطوّلة في أمر من كلمتين.
     params.temperature = 0.0f;       // greedy حتمي قدر الإمكان.
     params.suppress_blank = true;
-    params.suppress_non_speech_tokens = true;
     params.token_timestamps = false;
     params.print_progress = false;
     params.print_realtime = false;
