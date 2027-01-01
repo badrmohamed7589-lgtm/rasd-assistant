@@ -41,7 +41,7 @@ object AppCommandParser {
         "الرابع" to 4, "رابع" to 4, "الخامس" to 5, "خامس" to 5
     )
     private val openVerbs = setOf("افتح", "روح", "وديني", "اعرض", "طلع", "هات", "شوف", "جيب")
-    private val addVerbs = setOf("ضيف", "اضف", "زود", "انشئ", "اعمل", "سجل")
+    private val addVerbs = setOf("ضيف", "اضف", "زود", "انشئ", "اعمل")
     private val deleteVerbs = setOf("احذف", "امسح", "شيل")
 
     fun parse(text: String, classes: List<ClassRef>): AppCommand? {
@@ -51,8 +51,8 @@ object AppCommandParser {
         val joined = tokens.joinToString(" ")
 
         // إملاء
-        if (("املاء" in tokens || "الاملاء" in tokens) &&
-            tokens.any { it in setOf("ابدأ", "ابدا", "شغل", "افتح", "روح") || it.startsWith("املاء") }
+        if (tokens.any { it in setOf("املا", "الاملا", "املاء", "الاملاء") } &&
+            tokens.any { it in setOf("ابدا", "شغل", "افتح", "روح") }
         ) return AppCommand.StartDictation
 
         // تصدير بصيغة محددة أو فتح شاشة التصدير
@@ -152,7 +152,7 @@ object AppCommandParser {
             if (tokens.any { it in setOf("تلقائي", "تلقائيا", "التلقائي") }) {
                 return AppCommand.SetDivisor(null)
             }
-            numberAfter("علي", "على", "مقسوم", "المقسوم")?.let {
+            numberAfter("عليه", "علي", "مقسوم", "المقسوم")?.let {
                 if (it > 0) return AppCommand.SetDivisor(it)
             }
         }
