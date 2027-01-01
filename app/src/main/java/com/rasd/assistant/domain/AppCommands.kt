@@ -152,7 +152,7 @@ object AppCommandParser {
         }
         // مقسوم عليه
         if (tokens.any { it.contains("مقسوم") || it == "اقسم" || it == "قسمه" }) {
-            if (tokens.any { it in setOf("تلقائي", "تلقائيا", "التلقائي") }) {
+            if (tokens.any { it in setOf("تلقايي", "تلقائيا", "التلقايي") }) {
                 return AppCommand.SetDivisor(null)
             }
             numberAfter("عليه", "علي", "مقسوم", "المقسوم")?.let {
