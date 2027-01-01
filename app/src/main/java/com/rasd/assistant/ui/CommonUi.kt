@@ -1,5 +1,11 @@
 package com.rasd.assistant.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -117,7 +124,14 @@ fun FeedbackCard(feedback: CommandFeedback, modifier: Modifier = Modifier) {
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
         )
     }
-    Card(modifier = modifier.fillMaxWidth(), colors = colors) {
+    val scale by animateFloatAsState(
+        targetValue = 1f, animationSpec = tween(260), label = "feedback-scale"
+    )
+    AnimatedVisibility(
+        visible = true,
+        enter = fadeIn(tween(220)) + expandVertically(tween(260)) + scaleIn(tween(260))
+    ) {
+    Card(modifier = modifier.fillMaxWidth().scale(scale), colors = colors) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(feedback.title, style = MaterialTheme.typography.titleMedium)
             if (feedback.detail.isNotBlank()) {
@@ -131,6 +145,7 @@ fun FeedbackCard(feedback: CommandFeedback, modifier: Modifier = Modifier) {
                 )
             }
         }
+    }
     }
 }
 

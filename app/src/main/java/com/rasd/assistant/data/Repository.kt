@@ -334,6 +334,18 @@ class RasdRepository(
         )
     }
 
+    /**
+     * حذف فصل نهائيًا (cascade للطلاب والدرجات). لا يُستدعى إلا بعد
+     * تأكيد مزدوج ونسخة احتياطية في VM. يمنع حذف آخر فصل.
+     */
+    suspend fun deleteClass(classId: Long): Boolean = db.withTransaction {
+        val all = classDao.getAll()
+        val target = all.firstOrNull { it.id == classId } ?: return@withTransaction false
+        require(all.size > 1) { "لازم يفضل فصل واحد على الأقل" }
+        classDao.delete(target)
+        true
+    }
+
     /** تحديث فصل (اسم/نهاية عظمى/أسبوع حالي) مع التحقق من الأسبوع المسموح. */
     suspend fun updateClass(clazz: ClassEntity) {
         require(clazz.name.isNotBlank()) { "اسم الفصل فارغ" }

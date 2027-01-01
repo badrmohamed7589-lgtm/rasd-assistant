@@ -1,6 +1,13 @@
 package com.rasd.assistant.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -110,7 +117,18 @@ fun RasdApp(viewModel: RasdViewModel) {
             if (state.loading && state.classes.isEmpty()) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
             } else {
-                when (val screen = state.screen) {
+                AnimatedContent(
+                    targetState = state.screen,
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 6 })
+                            .togetherWith(
+                                fadeOut(tween(160)) +
+                                    slideOutHorizontally(tween(160)) { -it / 6 }
+                            )
+                    },
+                    label = "screen-transition"
+                ) { screen ->
+                when (screen) {
                     Screen.Home -> HomeScreen(state, viewModel)
                     is Screen.Voice -> VoiceCommandScreen(state, viewModel, screen.mode)
                     Screen.Students -> StudentsScreen(state, viewModel)
@@ -122,6 +140,7 @@ fun RasdApp(viewModel: RasdViewModel) {
                     Screen.Export -> ExportScreen(state, viewModel)
                     Screen.Import -> ImportScreen(state, viewModel)
                     Screen.PhotoNames -> PhotoNamesScreen(state, viewModel)
+                }
                 }
             }
         }

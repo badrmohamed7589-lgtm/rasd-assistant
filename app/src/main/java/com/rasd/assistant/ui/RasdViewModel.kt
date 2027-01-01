@@ -21,6 +21,11 @@ import com.rasd.assistant.data.splitAliases
 import com.rasd.assistant.data.toDomain
 import com.rasd.assistant.data.toWeekGrade
 import com.rasd.assistant.domain.AllowedWeeks
+import com.rasd.assistant.domain.AppCommand
+import com.rasd.assistant.domain.AppCommandParser
+import com.rasd.assistant.domain.AppDestination
+import com.rasd.assistant.domain.ClassRef
+import com.rasd.assistant.domain.ExportKind
 import com.rasd.assistant.domain.ArabicNumbers
 import com.rasd.assistant.domain.ArabicText
 import com.rasd.assistant.domain.AverageRounding
@@ -645,6 +650,32 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val s = _state.value
+        // تأكيد حذف الفصل المزدوج له الأولوية، وبلا أي تنفيذ صامت.
+        if (s.pendingClassDeletion != null) {
+            val t = ArabicText.tokens(text)
+            _state.update { it.copy(lastCommandText = text) }
+            when {
+                t.any { it in setOf("ايوه", "ايوا", "تمام", "موافق", "احذف", "امسح", "نهائيا", "نهائي") } ->
+                    confirmClassDeletion()
+                t.any { it in setOf("لا", "الغاء", "الغا", "بلاش", "وقف") } ->
+                    rejectClassDeletion()
+                else -> feedback(
+                    "حذف الفصل مستني تأكيدك",
+                    "قول «أيوه» للمتابعة أو «لأ» للإلغاء. مفيش حاجة اتحذفت.",
+                    isError = true
+                )
+            }
+            return
+        }
+        // أوامر التطبيق الشاملة قبل أوامر الدرجات (فتح/حذف فصل، تنقّل، إعدادات...)
+        val appCommand = AppCommandParser.parse(
+            text, s.classes.map { ClassRef(it.id, it.name) }
+        )
+        if (appCommand != null) {
+            _state.update { it.copy(lastCommandText = text, lastParseResult = null) }
+            handleAppCommand(appCommand)
+            return
+        }
         val context = ParserContext(
             students = s.students,
             currentWeek = s.currentWeek,
@@ -656,6 +687,222 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         val result = CommandParser.parse(text, context)
         _state.update { it.copy(lastCommandText = text, lastParseResult = result) }
         handleParseResult(result)
+    }
+
+
+    // ---------- أوامر التطبيق الشاملة بالصوت/الكيبورد ----------
+
+    private fun handleAppCommand(command: AppCommand) {
+        when (command) {
+            is AppCommand.Open -> {
+                val screen = when (command.destination) {
+                    AppDestination.HOME -> Screen.Home
+                    AppDestination.STUDENTS -> Screen.Students
+                    AppDestination.GRADES -> Screen.GradesGrid
+                    AppDestination.DICTATION -> Screen.Dictation
+                    AppDestination.TRASH -> Screen.Trash
+                    AppDestination.EDIT_LOG -> Screen.EditLog
+                    AppDestination.SETTINGS -> Screen.Settings
+                    AppDestination.EXPORT -> Screen.Export
+                    AppDestination.IMPORT -> Screen.Import
+                    AppDestination.PHOTO -> Screen.PhotoNames
+                    AppDestination.VOICE -> Screen.Voice(VoiceMode.GENERAL)
+                }
+                navigate(screen)
+                feedback("تمام، فتحت الشاشة", "قول أمر جديد أو استخدم الأزرار.")
+                speakIfEnabled("تمام")
+            }
+            is AppCommand.OpenClass -> {
+                selectClass(command.classRef.id)
+                navigate(Screen.Home)
+                feedback(
+                    "فتحت ${command.classRef.name}",
+                    "قول: سجل درجة، أو متوسط طالب، أو ابدأ الإملاء."
+                )
+                speakIfEnabled("فتحت ${command.classRef.name}")
+            }
+            is AppCommand.AddClass -> viewModelScope.launch {
+                runCatching { repository.createClass(command.name) }
+                    .onSuccess { id ->
+                        selectClass(id)
+                        feedback("اتضاف فصل ${command.name}", "ضيف طلابه بالصوت أو من القائمة.")
+                        speakIfEnabled("اتضاف الفصل")
+                    }
+                    .onFailure {
+                        feedback("إضافة الفصل فشلت", it.message ?: "", isError = true)
+                    }
+            }
+            is AppCommand.DeleteClass -> {
+                if (_state.value.classes.size <= 1) {
+                    feedback(
+                        "مش هاحذف آخر فصل",
+                        "لازم يفضل فصل واحد على الأقل.",
+                        isError = true
+                    )
+                    return
+                }
+                val count = if (command.classRef.id == _state.value.selectedClassId) {
+                    _state.value.students.size
+                } else -1
+                _state.update {
+                    it.copy(
+                        pendingAction = null,
+                        pendingClassDeletion = PendingClassDeletion(
+                            command.classRef.id, command.classRef.name, count, step = 1
+                        ),
+                        feedback = CommandFeedback(
+                            title = "تأكيد أول: حذف ${command.classRef.name}؟",
+                            detail = "الحذف نهائي للفصل وطلابه ودرجاته، " +
+                                "وهيتعمل نسخة احتياطية داخل التطبيق قبل الحذف. " +
+                                "لسه مفيش حاجة اتحذفت.",
+                            nextStep = "قول «أيوه» أو اضغط تأكيد أول، و«لأ» للإلغاء.",
+                            isError = true
+                        )
+                    )
+                }
+                speakIfEnabled("تأكيد أول: حذف ${command.classRef.name}؟ قول أيوه أو لأ")
+            }
+            is AppCommand.AddStudent -> {
+                addStudent(command.name)
+                feedback(
+                    "بضيف ${command.name}",
+                    "هيظهر في كشف الفصل الحالي بترتيبه."
+                )
+            }
+            is AppCommand.SearchStudent -> {
+                _state.update { it.copy(studentSearchQuery = command.query) }
+                navigate(Screen.Students)
+                feedback(
+                    "بدور على «${command.query}»",
+                    "النتائج مفلترة في قائمة الطلاب دلوقتي."
+                )
+            }
+            AppCommand.StartDictation -> {
+                navigate(Screen.Dictation)
+                startDictation()
+                feedback("بدأت إملاء المتوسطات", "قول: اللي بعده، كرر، قف، إنهاء.")
+            }
+            is AppCommand.Export -> {
+                val format = when (command.kind) {
+                    ExportKind.CSV -> ExportFormat.CSV
+                    ExportKind.XLSX -> ExportFormat.XLSX
+                    ExportKind.PDF -> ExportFormat.PDF
+                }
+                feedback(
+                    "بجهز تصدير ${format.label}",
+                    "هتفتح قائمة المشاركة تختار تبعته فين."
+                )
+                shareExport(format)
+            }
+            is AppCommand.SetCurrentWeek -> {
+                if (command.week in _state.value.allowedWeeks) {
+                    setCurrentWeek(command.week)
+                    feedback("الأسبوع الحالي بقى ${command.week}", "قول أمر الرصد.")
+                } else feedback(
+                    "الأسبوع ${command.week} مش مسموح",
+                    "ضيفه الأول: «ضيف أسبوع ${command.week}» أو من الإعدادات.",
+                    isError = true
+                )
+            }
+            is AppCommand.AddWeek -> addAllowedWeek(command.week)
+            is AppCommand.RemoveWeek -> removeAllowedWeek(command.week)
+            is AppCommand.SetDivisor -> {
+                saveSettings(_state.value.settings, divisorOverride = command.divisor)
+                feedback(
+                    command.divisor?.let { "المقسوم عليه بقى ÷$it" }
+                        ?: "المقسوم بقى تلقائي بعدد الأسابيع",
+                    "المتوسطات اتحدثت فورًا."
+                )
+            }
+            is AppCommand.SetRounding -> {
+                saveSettings(_state.value.settings, averageRounding = command.rounding)
+                feedback("تقريب المتوسط اتغير", "للعرض والنطق بس، القيم المخزنة زي ما هي.")
+            }
+            is AppCommand.AmbiguousClass -> feedback(
+                "قصدك أي فصل؟",
+                command.candidates.joinToString("، ") { it.name },
+                "قول: احذف فصل أول، أو اسم الفصل كامل. مش هاخمّن.",
+                isError = true
+            )
+            is AppCommand.ClassNotFound -> feedback(
+                "ملقيتش ${command.raw}",
+                _state.value.classes.joinToString("، ") { it.name },
+                isError = true
+            )
+            is AppCommand.NeedName -> feedback(
+                "ناقص ${command.what}",
+                "قول الأمر كامل بالاسم.",
+                isError = true
+            )
+        }
+    }
+
+    /** خطوة التأكيد: الأولى تنقل للنهائية، والثانية تحذف بعد نسخة احتياطية. */
+    fun confirmClassDeletion() {
+        val pending = _state.value.pendingClassDeletion ?: return
+        if (pending.step == 1) {
+            _state.update {
+                it.copy(
+                    pendingClassDeletion = pending.copy(step = 2),
+                    feedback = CommandFeedback(
+                        title = "تأكيد نهائي: حذف ${pending.className} نهائيًا؟",
+                        detail = "دي آخر خطوة. هيتعمل نسخة احتياطية داخل التطبيق " +
+                            "قبل الحذف، وبعدها الفصل وطلابه ودرجاته يروحوا.",
+                        nextStep = "قول «أيوه احذف نهائيًا» أو اضغط الحذف النهائي، و«لأ» للإلغاء.",
+                        isError = true
+                    )
+                )
+            }
+            speakIfEnabled("تأكيد نهائي، حذف ${pending.className}؟")
+            return
+        }
+        _state.update { it.copy(pendingClassDeletion = null, busy = true) }
+        viewModelScope.launch {
+            runCatching {
+                // نسخة احتياطية كاملة داخل التطبيق قبل أي حذف نهائي.
+                val bytes = BackupManager.exportBackup(currentBackupData())
+                val dir = File(appContext.filesDir, "backups").apply { mkdirs() }
+                File(dir, "before-delete-class-${pending.classId}-${System.currentTimeMillis()}.rasd")
+                    .writeBytes(bytes)
+                check(repository.deleteClass(pending.classId)) { "الفصل مش موجود" }
+            }.onSuccess {
+                val remaining = _state.value.classes.firstOrNull { it.id != pending.classId }
+                remaining?.let { selectClass(it.id) }
+                navigate(Screen.Home)
+                _state.update { it.copy(busy = false) }
+                feedback(
+                    "اتحذف ${pending.className}",
+                    "اتعملت نسخة احتياطية داخل التطبيق قبل الحذف تقدر تسترجع منها."
+                )
+                speakIfEnabled("اتحذف الفصل")
+            }.onFailure { e ->
+                _state.update { it.copy(busy = false) }
+                feedback(
+                    "الحذف ما تمش، بياناتك زي ما هي",
+                    e.message ?: "خطأ غير معروف",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun rejectClassDeletion() {
+        if (_state.value.pendingClassDeletion == null) return
+        _state.update {
+            it.copy(
+                pendingClassDeletion = null,
+                feedback = CommandFeedback(
+                    title = "اتلغى حذف الفصل",
+                    detail = "مفيش حاجة اتحذفت.",
+                    nextStep = "قول أمر جديد."
+                )
+            )
+        }
+        speakIfEnabled("اتلغى")
+    }
+
+    fun setStudentSearchQuery(query: String) {
+        _state.update { it.copy(studentSearchQuery = query) }
     }
 
     private fun handleParseResult(result: ParseResult) {

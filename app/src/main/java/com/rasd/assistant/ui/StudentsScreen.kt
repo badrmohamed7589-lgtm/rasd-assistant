@@ -36,7 +36,7 @@ import com.rasd.assistant.domain.Student
  */
 @Composable
 fun StudentsScreen(state: UiState, viewModel: RasdViewModel) {
-    var search by remember { mutableStateOf("") }
+    var search by remember(state.studentSearchQuery) { mutableStateOf(state.studentSearchQuery) }
     var newName by remember { mutableStateOf("") }
     var pasteText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Student?>(null) }

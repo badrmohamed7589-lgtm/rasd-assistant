@@ -283,7 +283,11 @@ jobs:
           mkdir -p app/src/androidTest/assets
           espeak-ng -v ar -s 130 -w /tmp/voice_raw.wav "سجل أحمد الأسبوع خمسة تمنتاشر"
           ffmpeg -y -loglevel error -i /tmp/voice_raw.wav -ar 16000 -ac 1 -sample_fmt s16 app/src/androidTest/assets/voice_command.wav
-          ls -l app/src/androidTest/assets/voice_command.wav
+          espeak-ng -v ar -s 130 -w /tmp/avg_raw.wav "طلع متوسط أحمد"
+          ffmpeg -y -loglevel error -i /tmp/avg_raw.wav -ar 16000 -ac 1 -sample_fmt s16 app/src/androidTest/assets/voice_average.wav
+          espeak-ng -v ar -s 130 -w /tmp/del_raw.wav "احذف فصل أول"
+          ffmpeg -y -loglevel error -i /tmp/del_raw.wav -ar 16000 -ac 1 -sample_fmt s16 app/src/androidTest/assets/voice_delete_class.wav
+          ls -l app/src/androidTest/assets/
       - name: تفعيل KVM للمحاكي
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

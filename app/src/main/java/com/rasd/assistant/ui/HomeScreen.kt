@@ -96,6 +96,9 @@ fun HomeScreen(state: UiState, viewModel: RasdViewModel) {
         }
 
         SectionTitle("اعمل إيه؟")
+        BigButton("اتكلم واعمل أي حاجة بالصوت") {
+            viewModel.navigate(Screen.Voice(VoiceMode.GENERAL))
+        }
         BigButton("تسجيل درجة بالصوت") {
             viewModel.navigate(Screen.Voice(VoiceMode.RECORD))
         }

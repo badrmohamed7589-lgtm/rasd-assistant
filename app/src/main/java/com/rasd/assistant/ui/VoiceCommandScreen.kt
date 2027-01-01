@@ -1,6 +1,17 @@
 package com.rasd.assistant.ui
 
 import android.Manifest
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +35,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.rasd.assistant.domain.ParseResult
@@ -61,7 +74,9 @@ fun VoiceCommandScreen(
         VoiceMode.RETRIEVE -> "مثال: «هات درجة أحمد الأسبوع ٥» أو «درجة أحمد كام؟»"
         VoiceMode.AVERAGE -> "مثال: «متوسط أحمد كام؟»"
         VoiceMode.GENERAL ->
-            "مثال: «سجل أحمد الأسبوع ٥ تمنتاشر»، «متوسط أحمد»، «امسحها»، «تراجع»"
+            "قول أي حاجة: «طلع متوسط أحمد»، «افتح فصل أول»، «ضيف طالب محمد»، " +
+                "«دور على أحمد»، «ابدأ الإملاء»، «صدر إكسل»، «افتح السلة»، " +
+                "«احذف فصل أول» (بتأكيد مزدوج)، «تراجع»"
     }
 
     Column(
@@ -93,6 +108,12 @@ fun VoiceCommandScreen(
             state.pendingAction != null -> "اضغط واتكلم: أيوه أو لأ"
             else -> "اضغط واتكلم"
         }
+        val pulseTransition = rememberInfiniteTransition(label = "mic-pulse")
+        val pulse by pulseTransition.animateFloat(
+            initialValue = 1f, targetValue = if (state.isRecording) 1.045f else 1f,
+            animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+            label = "mic-scale"
+        )
         Button(
             onClick = {
                 if (state.micPermissionGranted != true) {
@@ -111,6 +132,7 @@ fun VoiceCommandScreen(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .scale(pulse)
                 .heightIn(min = 110.dp)
         ) {
             Text(
@@ -128,6 +150,29 @@ fun VoiceCommandScreen(
                 progress = { state.micLevel.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth()
             )
+            // موجة صوت حية من مستوى الميكروفون
+            Row(
+                Modifier.fillMaxWidth().height(56.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(18) { i ->
+                    val factor = 0.35f + 0.65f * kotlin.math.abs(
+                        kotlin.math.sin(i * 1.7f)
+                    )
+                    val barHeight by animateFloatAsState(
+                        targetValue = 6f + 46f * state.micLevel.coerceIn(0f, 1f) * factor,
+                        animationSpec = tween(120), label = "wave-$i"
+                    )
+                    Box(
+                        Modifier.width(7.dp).height(barHeight.dp)
+                            .background(
+                                MaterialTheme.colorScheme.error,
+                                RoundedCornerShape(50)
+                            )
+                    )
+                }
+            }
         }
         if (!state.voiceEngineReady && state.micPermissionGranted == true &&
             !state.isTranscribing
@@ -186,6 +231,51 @@ fun VoiceCommandScreen(
                 onConfirm = viewModel::confirmPending,
                 onReject = viewModel::rejectPending
             )
+        }
+
+        state.pendingClassDeletion?.let { pending ->
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                )
+            ) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        if (pending.step == 1) {
+                            "تأكيد أول: حذف ${pending.className}؟"
+                        } else {
+                            "تأكيد نهائي: حذف ${pending.className} نهائيًا؟"
+                        },
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(
+                        "هيتعمل نسخة احتياطية داخل التطبيق قبل الحذف. " +
+                            "قول «أيوه» أو اضغط الزر، و«لأ» للإلغاء. مفيش حذف صامت.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BigButton(
+                            text = if (pending.step == 1) "أيوه، كمّل" else "أيوه، احذف نهائيًا",
+                            onClick = viewModel::confirmClassDeletion,
+                            modifier = Modifier.weight(1f),
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
+                        BigOutlinedButton(
+                            text = "لأ، إلغاء",
+                            onClick = viewModel::rejectClassDeletion,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
 
         // حل أسئلة المحلل بأزرار واضحة

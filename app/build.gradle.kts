@@ -31,8 +31,8 @@ android {
         applicationId = "com.rasd.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // arm64 للهواتف + x86_64 لمحاكي CI واختبار الصوت؛ 32-bit خارج الدعم.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }

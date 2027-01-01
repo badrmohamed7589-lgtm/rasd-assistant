@@ -171,6 +171,14 @@ data class PhotoNamesUiState(
     val report: String? = null
 )
 
+/** حذف فصل ينتظر تأكيدًا مزدوجًا: step=1 أول، step=2 نهائي. لا حذف صامت أبدًا. */
+data class PendingClassDeletion(
+    val classId: Long,
+    val className: String,
+    val studentCount: Int,
+    val step: Int = 1
+)
+
 /** رسالة نتيجة أمر: نص عربي + خطوة تالية مقترحة. */
 data class CommandFeedback(
     val title: String,
@@ -231,6 +239,9 @@ data class UiState(
     val lastParseResult: ParseResult? = null,
     val feedback: CommandFeedback? = null,
     val pendingAction: PendingAction? = null,
+    val pendingClassDeletion: PendingClassDeletion? = null,
+    /** بحث طالب صوتي/مكتوب يفلتر قائمة الطلاب فورًا. */
+    val studentSearchQuery: String = "",
 
     // الإملاء وTTS
     val dictation: DictationState = DictationState(),
