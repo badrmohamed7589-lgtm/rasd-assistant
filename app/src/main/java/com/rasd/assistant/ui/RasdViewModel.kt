@@ -885,8 +885,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
 
     fun undoLast() {
         viewModelScope.launch {
-            val done = runCatching { repository.undoLast() }.getOrNull()
-                is UndoResult.Undone
+            val done = runCatching { repository.undoLast() }.getOrNull() is UndoResult.Undone
             if (done) {
                 feedback("اتتراجع عن آخر عملية", "قول أمر جديد أو راجع جدول الدرجات.")
                 speakIfEnabled("اتتراجع")

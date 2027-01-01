@@ -1,1 +1,30 @@
-{"comment":"بصمات SHA256 غير مثبّتة بعد عن قصد: أول تشغيل CI بوضع pin_models=true ينزّل ويحسب ويُخرج models.lock.pinned.json، ثم تُنسخ القيم هنا وتُلتزم. قبل التثبيت يفشل البناء عمدًا. الأحجام المعروضة من بطاقات/قوائم Hugging Face، والحجم الفعلي بالبايت يُثبّت مع البصمة.","models":[{"destination":"app/src/egy/assets/models/small_egy_acft_q5_0.bin","file_name":"small_egy_acft_q5_0.bin","flavor":"egy","id":"small_egy_acft_q5_0","license":"MIT (حسب بطاقة الموديل على Hugging Face)","sha256":"يُحسب عند أول تنزيل في CI ويُثبّت","size_bytes":null,"size_display":"175MB في قائمة ملفات Hugging Face (168MB في جدول بطاقة الموديل)","source":"AshrafMMahdy/futo-egyptian-arabic-models — موديل مصري مضبوط من IbrahimAmin/code-switched-egyptian-arabic-whisper-small","url":"https://huggingface.co/AshrafMMahdy/futo-egyptian-arabic-models/resolve/main/small_egy_acft_q5_0.bin"},{"destination":"app/src/lite/assets/models/ggml-base-q5_1.bin","file_name":"ggml-base-q5_1.bin","flavor":"lite","id":"ggml-base-q5_1","license":"MIT (OpenAI Whisper / ggml)","sha256":"يُحسب عند أول تنزيل في CI ويُثبّت","size_bytes":null,"size_display":"57MiB","source":"ggerganov/whisper.cpp — موديل base مكمّم q5_1، عربي عام غير مضبوط للهجة","url":"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"}],"schema_version":1}
+{
+  "comment": "بصمات مثبّتة من تشغيل CI رقم 53131282026 بتاريخ 2027-01-01؛ يتحقق fetch-models.sh منها قبل كل بناء.",
+  "models": [
+    {
+      "destination": "app/src/egy/assets/models/small_egy_acft_q5_0.bin",
+      "file_name": "small_egy_acft_q5_0.bin",
+      "flavor": "egy",
+      "id": "small_egy_acft_q5_0",
+      "license": "MIT (حسب بطاقة الموديل على Hugging Face)",
+      "sha256": "1b43329c3a6059da9bfd4643bb64d96688f71589c9a9eca199c695e5611928db",
+      "size_bytes": 175209680,
+      "size_display": "175MB في قائمة ملفات Hugging Face (168MB في جدول بطاقة الموديل)",
+      "source": "AshrafMMahdy/futo-egyptian-arabic-models — موديل مصري مضبوط من IbrahimAmin/code-switched-egyptian-arabic-whisper-small",
+      "url": "https://huggingface.co/AshrafMMahdy/futo-egyptian-arabic-models/resolve/main/small_egy_acft_q5_0.bin"
+    },
+    {
+      "destination": "app/src/lite/assets/models/ggml-base-q5_1.bin",
+      "file_name": "ggml-base-q5_1.bin",
+      "flavor": "lite",
+      "id": "ggml-base-q5_1",
+      "license": "MIT (OpenAI Whisper / ggml)",
+      "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+      "size_bytes": 59707625,
+      "size_display": "57MiB",
+      "source": "ggerganov/whisper.cpp — موديل base مكمّم q5_1، عربي عام غير مضبوط للهجة",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+    }
+  ],
+  "schema_version": 1
+}
