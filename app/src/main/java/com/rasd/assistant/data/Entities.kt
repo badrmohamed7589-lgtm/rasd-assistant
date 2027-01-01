@@ -1,5 +1,6 @@
 package com.rasd.assistant.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -65,12 +66,21 @@ data class StudentEntity(
 )
 
 /**
- * درجة طالب في أسبوع واحد. كان مسموحًا وقت الرصد؛ لو حُذف أسبوعه لاحقًا
- * من قائمة الإعدادات يبقى الصف محفوظًا كما هو، مستبعدًا من المتوسط
- * والتصدير، ويعود للظهور والحساب لو أُعيد الأسبوع إلى القائمة.
- * ثابت الصف النشط: إما [value] غير null و[isAbsent] = false (مرصود)،
- * أو [value] = null و[isAbsent] = true (غائب). لا حالة ثالثة لصف نشط.
- * الصف الممسوح ([deletedAt] غير null) يحتفظ بقيمته/غيابه كما كانا للاسترجاع.
+ * درجة طالب في أسبوع واحد بثلاث خانات كما في سجل الرصد:
+ * تقييم أسبوعي 20 + كراس واجب 10 + مواظبة وسلوك 10 = مجموع 40.
+ * كان مسموحًا وقت الرصد؛ لو حُذف أسبوعه لاحقًا من قائمة الإعدادات يبقى
+ * الصف محفوظًا كما هو، مستبعدًا من المتوسط والتصدير، ويعود للظهور
+ * والحساب لو أُعيد الأسبوع إلى القائمة.
+ *
+ * ثابت الصف النشط، واحدة من ثلاث:
+ * - خانات: خانة واحدة على الأقل غير null، و[value] = مجموع الخانات
+ *   الحاضرة تلقائيًا، و[legacyTotalOnly] = false، و[isAbsent] = false.
+ * - مجموع قديم بلا خانات: [value] غير null وكل الخانات null و
+ *   [legacyTotalOnly] = true. هذا رصد ما قبل الترقية (أو رصد مجموع
+ *   صريح): يبقى مجموعًا كما هو ولا يُوزَّع على الخانات تخمينًا.
+ * - غياب: [value] والخانات null و[isAbsent] = true.
+ * الصف الممسوح ([deletedAt] غير null) يحتفظ بخاناته/مجموعه/غيابه كما
+ * كانت للاسترجاع من السلة.
  */
 @Entity(
     tableName = "grades",
@@ -93,11 +103,25 @@ data class GradeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val studentId: Long,
     val week: Int,
+    /** مجموع الأسبوع: مجموع الخانات الحاضرة، أو المجموع القديم، أو null للغياب. */
     val value: Double?,
     val isAbsent: Boolean,
     val updatedAt: Long,
     /** وقت المسح الناعم، أو null إن كانت الدرجة نشطة. */
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    /** تقييم أسبوعي من 20، أو null إن لم يُرصد بعد/مجموع قديم/غياب. */
+    val assessmentScore: Double? = null,
+    /** كراس واجب من 10، أو null إن لم يُرصد بعد/مجموع قديم/غياب. */
+    val homeworkScore: Double? = null,
+    /** مواظبة وسلوك من 10، أو null إن لم تُرصد بعد/مجموع قديم/غياب. */
+    val attendanceScore: Double? = null,
+    /**
+     * علامة «مجموع بلا خانات»: true حين [value] مجموع قديم من قبل
+     * الترقية لثلاث خانات (أو رصد مجموع صريح) والخانات كلها null.
+     * الهجرة 1←2 تضبطها لكل صف مرصود قديم؛ انظر RasdMigrations.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val legacyTotalOnly: Boolean = false
 )
 
 /** أنواع العمليات المسجلة في سجل التعديلات. */
@@ -120,8 +144,10 @@ object EditOp {
 /**
  * سجل كل كتابة على درجة، وهو أيضًا آلية التراجع (stack آخر 20 عملية داخل النافذة).
  *
- * ترميز الحالة قبل/بعد: (value, isAbsent, deletedAt).
- * الثلاثي (null, null, null) يعني «لا صف أصلًا» (غير مرصود قبل أول رصد).
+ * ترميز الحالة قبل/بعد: (value, isAbsent, deletedAt) وخاناتها الثلاث
+ * وعلامة المجموع القديم، فالتراجع عن تعديل خانة يعيد الخانات كلها كما
+ * كانت لا المجموع فقط.
+ * الكل null يعني «لا صف أصلًا» (غير مرصود قبل أول رصد).
  * [oldDeletedAt]/[newDeletedAt] ضروريان لتراجع دقيق: التراجع عن مسح يعيد
  * deletedAt إلى null، والتراجع عن استرجاع يعيده إلى وقته الأصلي لا وقت التراجع.
  *
@@ -151,6 +177,16 @@ data class EditLogEntity(
     val newValue: Double?,
     val newIsAbsent: Boolean?,
     val newDeletedAt: Long? = null,
+    /** خانات ما قبل العملية (تقييم/واجب/مواظبة) وعلامة مجموعها القديم. */
+    val oldAssessmentScore: Double? = null,
+    val oldHomeworkScore: Double? = null,
+    val oldAttendanceScore: Double? = null,
+    val oldLegacyTotalOnly: Boolean? = null,
+    /** خانات ما بعد العملية وعلامة مجموعها القديم. */
+    val newAssessmentScore: Double? = null,
+    val newHomeworkScore: Double? = null,
+    val newAttendanceScore: Double? = null,
+    val newLegacyTotalOnly: Boolean? = null,
     val timestamp: Long,
     /** وقت التراجع عن هذه العملية، أو null إن لم يُتراجع عنها. */
     val undoneAt: Long? = null

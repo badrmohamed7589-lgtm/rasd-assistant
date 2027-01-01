@@ -35,8 +35,13 @@ class WhisperEngine private constructor(
             return SpeechResult.Failure("معدل العينة $sampleRate غير مدعوم؛ المطلوب $SAMPLE_RATE")
         }
         if (pcm.isEmpty()) return SpeechResult.Failure("لا توجد بيانات صوتية")
+        // whisper يحتاج سياقًا كافيًا؛ الأوامر القصيرة جدًا تُبطَّن بصمت
+        // حتى ثانيتين على الأقل بدل إرجاع نص فارغ.
+        val padded = if (pcm.size < SAMPLE_RATE * 2) {
+            FloatArray(SAMPLE_RATE * 2).also { pcm.copyInto(it) }
+        } else pcm
         return try {
-            val text = nativeTranscribe(handle, pcm, LANGUAGE, INITIAL_PROMPT)
+            val text = nativeTranscribe(handle, padded, LANGUAGE, INITIAL_PROMPT)
             if (text.isBlank()) {
                 SpeechResult.Failure("لم يُتعرف على كلام واضح")
             } else {

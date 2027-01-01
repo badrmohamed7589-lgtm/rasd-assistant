@@ -2,6 +2,7 @@ package com.rasd.assistant.export
 
 import com.rasd.assistant.domain.AverageRounding
 import com.rasd.assistant.domain.WeeksConfig
+import com.rasd.assistant.domain.ComponentScores
 import com.rasd.assistant.domain.GradeState
 import com.rasd.assistant.domain.validateGrade
 import com.rasd.assistant.domain.GradeValidation
@@ -30,7 +31,11 @@ enum class BackupImportMode {
  */
 object BackupCore {
 
-    const val CURRENT_SCHEMA_VERSION: Int = 1
+    /**
+     * إصدار 2: خانات الأسبوع الثلاث في كل درجة. إصدار 1 (مجموع فقط)
+     * يبقى مدعومًا للاستعادة: درجاته مجموع قديم بلا خانات كما هي.
+     */
+    const val CURRENT_SCHEMA_VERSION: Int = 2
     const val MIN_SUPPORTED_SCHEMA_VERSION: Int = 1
 
     /** سقف حجم فك الضغط حماية من ملف تالف/مفخخ يستهلك الذاكرة. */
@@ -200,6 +205,34 @@ object BackupCore {
                     ) {
                         throw BackupException(
                             "النسخة الاحتياطية تالفة: درجة غير صالحة (${grade.state.value}) للطالب «${student.name}»."
+                        )
+                    }
+                    // الخانات نفسها مضمونة الحدود/الخطوة عند بناء
+                    // ComponentScores؛ هنا اتساقها مع الحالة والمجموع.
+                    val components = grade.components
+                    if (components != null) {
+                        val consistent = !components.isEmpty &&
+                            !grade.legacyTotalOnly &&
+                            when (val state = grade.state) {
+                                is GradeState.Recorded ->
+                                    kotlin.math.abs(state.value - components.total) < 1e-9
+                                GradeState.Deleted -> true
+                                GradeState.Absent, GradeState.Unrecorded -> false
+                            }
+                        if (!consistent) {
+                            throw BackupException(
+                                "النسخة الاحتياطية تالفة: خانات أسبوع ${grade.week} " +
+                                    "لا تطابق مجموعها/حالتها للطالب «${student.name}»."
+                            )
+                        }
+                    }
+                    if (grade.legacyTotalOnly &&
+                        grade.state != GradeState.Deleted &&
+                        grade.state !is GradeState.Recorded
+                    ) {
+                        throw BackupException(
+                            "النسخة الاحتياطية تالفة: علامة مجموع قديم بلا مجموع " +
+                                "في أسبوع ${grade.week} للطالب «${student.name}»."
                         )
                     }
                 }
@@ -475,6 +508,7 @@ object BackupManager {
                 .put("studentName", log.studentName)
                 .put("oldValue", log.oldValue)
                 .put("newValue", log.newValue)
+                .put("component", log.component)
                 .put("source", log.source)
             if (log.week != null) obj.put("week", log.week)
             logs.put(obj)
@@ -492,6 +526,16 @@ object BackupManager {
             GradeState.Absent -> obj.put("kind", "absent")
             GradeState.Unrecorded -> obj.put("kind", "unrecorded")
             GradeState.Deleted -> obj.put("kind", "deleted")
+        }
+        val components = grade.components
+        if (components != null) {
+            components.assessment?.let { obj.put("assessment", it) }
+            components.homework?.let { obj.put("homework", it) }
+            components.attendance?.let { obj.put("attendance", it) }
+        } else if (grade.legacyTotalOnly || grade.state is GradeState.Recorded) {
+            // مجموع بلا خانات يُعلَّم صراحة في النسخ الجديدة، حتى لا
+            // يُقرأ عند الاستعادة كخانات ناقصة تحتاج توزيعًا.
+            obj.put("legacyTotalOnly", true)
         }
         return obj
     }
@@ -562,6 +606,7 @@ object BackupManager {
                 week = if (log.has("week") && !log.isNull("week")) log.getInt("week") else null,
                 oldValue = log.optString("oldValue", ""),
                 newValue = log.optString("newValue", ""),
+                component = log.optString("component", ""),
                 source = log.optString("source", "")
             )
         }
@@ -584,10 +629,34 @@ object BackupManager {
             "deleted" -> GradeState.Deleted
             else -> throw BackupException("النسخة الاحتياطية تالفة: حالة درجة غير معروفة «$kind».")
         }
+        fun componentValue(key: String): Double? =
+            if (obj.has(key) && !obj.isNull(key)) obj.getDouble(key) else null
+        val assessment = componentValue("assessment")
+        val homework = componentValue("homework")
+        val attendance = componentValue("attendance")
+        val components = if (assessment == null && homework == null && attendance == null) {
+            null
+        } else {
+            try {
+                ComponentScores(
+                    assessment = assessment,
+                    homework = homework,
+                    attendance = attendance
+                )
+            } catch (e: IllegalArgumentException) {
+                throw BackupException(
+                    "النسخة الاحتياطية تالفة: خانة خارج حدها أو خطوتها (${e.message})."
+                )
+            }
+        }
         return BackupGrade(
             week = obj.getInt("week"),
             state = state,
-            updatedAtMillis = obj.optLong("updatedAtMillis", 0L)
+            updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
+            components = components,
+            // نسخة قديمة (مخطط 1) بلا حقول خانات: مرصودها مجموع قديم.
+            legacyTotalOnly = obj.optBoolean("legacyTotalOnly", false) ||
+                (components == null && state is GradeState.Recorded)
         )
     }
 }

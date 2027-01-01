@@ -7,11 +7,15 @@ import com.rasd.assistant.domain.AverageCalculator
 import com.rasd.assistant.domain.AverageResult
 import com.rasd.assistant.domain.AverageRounding
 import com.rasd.assistant.domain.ClassConfig
+import com.rasd.assistant.domain.ComponentScores
+import com.rasd.assistant.domain.GradeComponent
+import com.rasd.assistant.domain.WeekGrade
 import com.rasd.assistant.domain.EditValue
 import com.rasd.assistant.domain.GradeState
 import com.rasd.assistant.domain.GradeValidation
 import com.rasd.assistant.domain.Student
 import com.rasd.assistant.domain.WeeksConfig
+import com.rasd.assistant.domain.validateComponent
 import com.rasd.assistant.domain.validateGrade
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -63,6 +67,13 @@ data class DisplayedAverage(
  * - أسبوع خارج قائمة الأسابيع المسموحة في الإعدادات ([allowedWeeks]،
  *   افتراضيها [AllowedWeeks.weeks]) أو درجة خارج [0, maxScore] أو ليست بخطوة 0.5:
  *   رفض بـIllegalArgumentException كما هو، بلا قصّ ولا تقريب صامت.
+ * - الخانات الثلاث (تقييم 20 + واجب 10 + مواظبة 10 = مجموع 40):
+ *   كل خانة تُتحقق ضد حدها وخطوة 0.5، و[value] المخزن مجموع الخانات
+ *   الحاضرة تلقائيًا. رصد خانات يدمج فوق الحاضر ولا يصفّر غير المذكور.
+ *   المجموع القديم بلا خانات (legacyTotalOnly) يبقى كما هو حتى يُرصد
+ *   فوقه: أول رصد خانات فوقه يستبدله بالخانات المذكورة (المجموع القديم
+ *   محفوظ في edit_log وقابل للتراجع)، ورصد مجموع صريح فوق خانات
+ *   يستبدلها بمجموع معلَّم. الواجهة تؤكد قبل أي استبدال كهذا.
  * - المسح ناعم فقط؛ الحذف الفيزيائي الوحيد تنظيف السلة بعد مدة الاحتفاظ.
  * - إعادة الرصد على صف ممسوح تستعيد نفس الصف (الفهرس الفريد) وتُسجَّل RESTORE.
  * - كتابة نفس القيمة الحالية NoChange بلا سجل، حتى لا يتلوث مكدّس التراجع.
@@ -478,6 +489,20 @@ class RasdRepository(
     suspend fun getGradeState(studentId: Long, week: Int): GradeState =
         getGrade(studentId, week)?.toGradeState() ?: GradeState.Unrecorded
 
+    /** حالة أسبوع كاملة بثلاث خانات (بلا صف = غير مرصود). */
+    suspend fun getWeekGrade(studentId: Long, week: Int): WeekGrade =
+        getGrade(studentId, week)?.toWeekGrade() ?: WeekGrade.UNRECORDED
+
+    /**
+     * حالات أسابيع فصل كاملة حيّة: studentId ← (week ← WeekGrade)،
+     * بما فيها الممسوحة لتمييزها بصريًا. أساس شبكة الخانات في الواجهة.
+     */
+    fun observeWeekGrades(classId: Long): Flow<Map<Long, Map<Int, WeekGrade>>> =
+        gradeDao.observeAllForClass(classId).map { grades ->
+            grades.groupBy { it.studentId }
+                .mapValues { (_, list) -> list.associate { it.week to it.toWeekGrade() } }
+        }
+
     /**
      * متوسط طالب المحسوب: المجموع ÷المقسوم عليه الفعلي (يدوي من
      * الإعدادات أو عدد الأسابيع المسموحة تلقائيًا)، والمرصود فقط،
@@ -488,8 +513,8 @@ class RasdRepository(
     suspend fun averageForStudent(studentId: Long): AverageResult {
         val (weeks, divisor) = weeksAndDivisor(getSettings())
         val states = gradeDao.getAllForStudent(studentId)
-            .associate { it.week to it.toGradeState() }
-        return AverageCalculator.compute(states, weeks, divisor)
+            .associate { it.week to it.toWeekGrade() }
+        return AverageCalculator.computeWeekGrades(states, weeks, divisor)
     }
 
     /** متوسط طالب كما يُعرض: المحسوب مع الـoverride اليدوي إن وُجد. */
@@ -513,8 +538,8 @@ class RasdRepository(
             val byStudent = grades.groupBy { it.studentId }
             students.associate { student ->
                 val states = byStudent[student.id].orEmpty()
-                    .associate { it.week to it.toGradeState() }
-                student.id to AverageCalculator.compute(states, weeks, divisor)
+                    .associate { it.week to it.toWeekGrade() }
+                student.id to AverageCalculator.computeWeekGrades(states, weeks, divisor)
             }
         }
 
@@ -531,21 +556,139 @@ class RasdRepository(
 
     // ------------------------------------------------------------------ درجات: كتابة
 
-    /** رصد درجة رقمية. على صف ممسوح تستعيده، وعلى قيمة موجودة تعدّلها (تأكيد الواجهة قبلها). */
+    /**
+     * رصد مجموع الأسبوع كله بلا خانات (مجموع معلَّم legacyTotalOnly).
+     * على صف ممسوح يستعيده، وفوق خانات مرصودة يستبدلها بالمجموع
+     * (الخانات السابقة في edit_log وقابلة للتراجع؛ تأكيد الواجهة قبلها).
+     */
     suspend fun recordGrade(studentId: Long, week: Int, value: Double): WriteResult =
-        writeGrade(studentId, week, GradeSnapshot(value = value, isAbsent = false, deletedAt = null))
+        writeGrade(
+            studentId, week,
+            GradeSnapshot(
+                value = value, isAbsent = false, deletedAt = null,
+                legacyTotalOnly = true
+            )
+        )
 
-    /** رصد غياب. */
+    /** رصد غياب الأسبوع كله، بلا خانات ولا مجموع. */
     suspend fun recordAbsence(studentId: Long, week: Int): WriteResult =
         writeGrade(studentId, week, GradeSnapshot(value = null, isAbsent = true, deletedAt = null))
 
-    /** تعديل بقيمة domain: درجة/غياب/مسح (Cleared = مسح ناعم). */
-    suspend fun editGrade(studentId: Long, week: Int, newValue: EditValue): WriteResult =
-        when (newValue) {
-            is EditValue.Score -> recordGrade(studentId, week, newValue.value)
-            EditValue.Absence -> recordAbsence(studentId, week)
-            EditValue.Cleared -> deleteGrade(studentId, week)
+    /**
+     * رصد خانات مذكورة (واحدة أو أكثر) بدمجها فوق خانات الأسبوع
+     * الحالية: غير المذكور يبقى كما هو، والمجموع يُحسب تلقائيًا.
+     * فوق غياب أو صف ممسوح أو مجموع قديم بلا خانات تبدأ الخانات من
+     * المذكور فقط (القديم محفوظ في edit_log وقابل للتراجع).
+     * كل خانة تُتحقق ضد حدها (20/10/10) وخطوة 0.5 قبل الكتابة.
+     */
+    suspend fun recordComponents(
+        studentId: Long,
+        week: Int,
+        components: ComponentScores
+    ): WriteResult = db.withTransaction {
+        requireWeek(week)
+        require(!components.isEmpty) { "لا خانات مذكورة للرصد" }
+        val student = requireStudent(studentId)
+        require(student.active) { "الطالب غير نشط، لا رصد جديد له" }
+        for (component in GradeComponent.entries) {
+            val value = components[component] ?: continue
+            when (val validation = validateComponent(value, component)) {
+                is GradeValidation.Valid -> Unit
+                is GradeValidation.Invalid -> throw IllegalArgumentException(
+                    "درجة ${component.arabicName} مرفوضة: $value (${validation.reason}) " +
+                        "وحدها ${component.maxScore}"
+                )
+            }
         }
+        val existing = gradeDao.get(studentId, week)
+        val current = existing?.takeIf { it.deletedAt == null && !it.isAbsent }
+            ?.componentScores() ?: ComponentScores.EMPTY
+        val merged = current.mergedWith(components)
+        applySnapshot(
+            student = student,
+            week = week,
+            target = GradeSnapshot.fromComponents(merged),
+            forcedOp = null
+        )
+    }
+
+    /**
+     * رصد/تعديل خانة بعينها، أو مسحها بـ[value] = null مع إبقاء باقي
+     * خانات الأسبوع. مسح آخر خانة حاضرة يمسح الأسبوع ناعمًا للسلة
+     * (يصبح غير مرصود وقابلًا للاسترجاع). مسح خانة غير حاضرة NoChange.
+     */
+    suspend fun recordComponent(
+        studentId: Long,
+        week: Int,
+        component: GradeComponent,
+        value: Double?
+    ): WriteResult {
+        if (value != null) {
+            return recordComponents(studentId, week, ComponentScores.of(component, value))
+        }
+        return db.withTransaction {
+            requireWeek(week)
+            val student = requireStudent(studentId)
+            val existing = gradeDao.get(studentId, week)
+            if (existing == null || existing.deletedAt != null || existing.isAbsent ||
+                existing.componentScores()[component] == null
+            ) {
+                return@withTransaction WriteResult.NoChange(
+                    "خانة ${component.arabicName} غير مرصودة أصلًا"
+                )
+            }
+            val remaining = existing.componentScores().with(component, null)
+            if (remaining.isEmpty) {
+                applySnapshot(
+                    student = student,
+                    week = week,
+                    target = existing.snapshot().copy(deletedAt = clock()),
+                    forcedOp = EditOp.DELETE,
+                    allowInactiveStudent = true
+                )
+            } else {
+                applySnapshot(
+                    student = student,
+                    week = week,
+                    target = GradeSnapshot.fromComponents(remaining),
+                    forcedOp = null,
+                    allowInactiveStudent = true
+                )
+            }
+        }
+    }
+
+    /** مسح خانة بعينها (اختصار [recordComponent] بقيمة null). */
+    suspend fun clearComponent(
+        studentId: Long,
+        week: Int,
+        component: GradeComponent
+    ): WriteResult = recordComponent(studentId, week, component, null)
+
+    /**
+     * تعديل بقيمة domain: مجموع/خانة/غياب/مسح.
+     * [components] عدة خانات معًا (تغلب [newValue] حينها)، و[component]
+     * مع [EditValue.Cleared] مسح تلك الخانة فقط، ودرجة خانة واحدة
+     * تحمل خانتها في [EditValue.Score.component].
+     */
+    suspend fun editGrade(
+        studentId: Long,
+        week: Int,
+        newValue: EditValue,
+        component: GradeComponent? = null,
+        components: ComponentScores? = null
+    ): WriteResult = when {
+        components != null -> recordComponents(studentId, week, components)
+        newValue is EditValue.Score && newValue.component != null ->
+            recordComponent(studentId, week, newValue.component, newValue.value)
+        newValue is EditValue.Score && component != null ->
+            recordComponent(studentId, week, component, newValue.value)
+        newValue is EditValue.Score -> recordGrade(studentId, week, newValue.value)
+        newValue == EditValue.Absence -> recordAbsence(studentId, week)
+        newValue == EditValue.Cleared && component != null ->
+            clearComponent(studentId, week, component)
+        else -> deleteGrade(studentId, week)
+    }
 
     /** مسح ناعم: الصف وقيمته يبقيان في السلة مدة الاحتفاظ. */
     suspend fun deleteGrade(studentId: Long, week: Int): WriteResult = db.withTransaction {
@@ -655,7 +798,11 @@ class RasdRepository(
         val target = GradeSnapshot(
             value = log.oldValue,
             isAbsent = log.oldIsAbsent,
-            deletedAt = log.oldDeletedAt
+            deletedAt = log.oldDeletedAt,
+            assessmentScore = log.oldAssessmentScore,
+            homeworkScore = log.oldHomeworkScore,
+            attendanceScore = log.oldAttendanceScore,
+            legacyTotalOnly = log.oldLegacyTotalOnly
         )
         applySnapshot(
             student = student,
@@ -718,7 +865,13 @@ class RasdRepository(
         val target = if (log.oldValue == null && log.oldIsAbsent == null) {
             GradeSnapshot.EMPTY
         } else {
-            GradeSnapshot(value = log.oldValue, isAbsent = log.oldIsAbsent, deletedAt = null)
+            GradeSnapshot(
+                value = log.oldValue, isAbsent = log.oldIsAbsent, deletedAt = null,
+                assessmentScore = log.oldAssessmentScore,
+                homeworkScore = log.oldHomeworkScore,
+                attendanceScore = log.oldAttendanceScore,
+                legacyTotalOnly = log.oldLegacyTotalOnly
+            )
         }
         applySnapshot(
             student = student,
@@ -760,19 +913,52 @@ class RasdRepository(
 
     // ------------------------------------------------------------------ داخلي
 
-    /** لقطة حالة درجة: (قيمة، غياب، وقت مسح). الثلاثي الفارغ = لا صف أصلًا. */
+    /**
+     * لقطة حالة درجة كاملة: (مجموع، غياب، وقت مسح، الخانات الثلاث،
+     * علامة المجموع القديم). الكل null = لا صف أصلًا. المساواة تشمل
+     * الخانات، فتعديل خانة مع ثبات المجموع كتابة حقيقية تُسجَّل.
+     */
     private data class GradeSnapshot(
         val value: Double?,
         val isAbsent: Boolean?,
-        val deletedAt: Long?
+        val deletedAt: Long?,
+        val assessmentScore: Double? = null,
+        val homeworkScore: Double? = null,
+        val attendanceScore: Double? = null,
+        val legacyTotalOnly: Boolean? = null
     ) {
         companion object {
             val EMPTY = GradeSnapshot(value = null, isAbsent = null, deletedAt = null)
+
+            /** لقطة نشطة من خانات: المجموع مجموع الحاضر، بلا علامة قديم. */
+            fun fromComponents(components: ComponentScores): GradeSnapshot =
+                GradeSnapshot(
+                    value = components.total,
+                    isAbsent = false,
+                    deletedAt = null,
+                    assessmentScore = components.assessment,
+                    homeworkScore = components.homework,
+                    attendanceScore = components.attendance,
+                    legacyTotalOnly = false
+                )
         }
     }
 
-    private fun GradeEntity.snapshot(): GradeSnapshot =
-        GradeSnapshot(value = value, isAbsent = isAbsent, deletedAt = deletedAt)
+    private fun GradeEntity.snapshot(): GradeSnapshot = GradeSnapshot(
+        value = value,
+        isAbsent = isAbsent,
+        deletedAt = deletedAt,
+        assessmentScore = assessmentScore,
+        homeworkScore = homeworkScore,
+        attendanceScore = attendanceScore,
+        // قيمة بلا خانات مجموع قديم ولو غابت العلامة (صفوف واجهة قديمة)،
+        // والغياب بلا علامة أصلًا (null) حتى تساوي لقطته هدف رصد الغياب.
+        legacyTotalOnly = when {
+            value == null -> null
+            legacyTotalOnly || componentScores().isEmpty -> true
+            else -> false
+        }
+    )
 
     private suspend fun writeGrade(
         studentId: Long,
@@ -782,13 +968,35 @@ class RasdRepository(
         requireWeek(week)
         val student = requireStudent(studentId)
         require(student.active) { "الطالب غير نشط، لا رصد جديد له" }
-        target.value?.let { value ->
-            val clazz = requireClass(student.classId)
-            when (val validation = validateGrade(value, clazz.maxScore)) {
-                is GradeValidation.Valid -> Unit
-                is GradeValidation.Invalid -> throw IllegalArgumentException(
-                    "درجة مرفوضة: $value (${validation.reason}) والنهاية العظمى ${clazz.maxScore}"
-                )
+        val targetComponents = ComponentScores(
+            assessment = target.assessmentScore,
+            homework = target.homeworkScore,
+            attendance = target.attendanceScore
+        )
+        if (!targetComponents.isEmpty) {
+            // خانات: كل خانة ضد حدها، والمجموع المخزن مجموع الحاضر حتمًا.
+            require(target.value == targetComponents.total) {
+                "مجموع الأسبوع لا يساوي مجموع خاناته"
+            }
+            for (component in GradeComponent.entries) {
+                val value = targetComponents[component] ?: continue
+                when (val validation = validateComponent(value, component)) {
+                    is GradeValidation.Valid -> Unit
+                    is GradeValidation.Invalid -> throw IllegalArgumentException(
+                        "درجة ${component.arabicName} مرفوضة: $value " +
+                            "(${validation.reason}) وحدها ${component.maxScore}"
+                    )
+                }
+            }
+        } else {
+            target.value?.let { value ->
+                val clazz = requireClass(student.classId)
+                when (val validation = validateGrade(value, clazz.maxScore)) {
+                    is GradeValidation.Valid -> Unit
+                    is GradeValidation.Invalid -> throw IllegalArgumentException(
+                        "درجة مرفوضة: $value (${validation.reason}) والنهاية العظمى ${clazz.maxScore}"
+                    )
+                }
             }
         }
         applySnapshot(student = student, week = week, target = target, forcedOp = null)
@@ -836,7 +1044,11 @@ class RasdRepository(
                 value = target.value,
                 isAbsent = target.isAbsent ?: false,
                 updatedAt = now,
-                deletedAt = target.deletedAt
+                deletedAt = target.deletedAt,
+                assessmentScore = target.assessmentScore,
+                homeworkScore = target.homeworkScore,
+                attendanceScore = target.attendanceScore,
+                legacyTotalOnly = target.legacyTotalOnly ?: false
             )
             // الهدف «لا صف» (تراجع عن إنشاء): مسح ناعم يحتفظ بالقيمة للسلة.
             target == GradeSnapshot.EMPTY -> existing.copy(
@@ -847,7 +1059,11 @@ class RasdRepository(
                 value = target.value,
                 isAbsent = target.isAbsent ?: false,
                 updatedAt = now,
-                deletedAt = target.deletedAt
+                deletedAt = target.deletedAt,
+                assessmentScore = target.assessmentScore,
+                homeworkScore = target.homeworkScore,
+                attendanceScore = target.attendanceScore,
+                legacyTotalOnly = target.legacyTotalOnly ?: false
             )
         }
 
@@ -890,6 +1106,14 @@ class RasdRepository(
             newValue = new.value,
             newIsAbsent = new.isAbsent,
             newDeletedAt = new.deletedAt,
+            oldAssessmentScore = old.assessmentScore,
+            oldHomeworkScore = old.homeworkScore,
+            oldAttendanceScore = old.attendanceScore,
+            oldLegacyTotalOnly = old.legacyTotalOnly,
+            newAssessmentScore = new.assessmentScore,
+            newHomeworkScore = new.homeworkScore,
+            newAttendanceScore = new.attendanceScore,
+            newLegacyTotalOnly = new.legacyTotalOnly,
             timestamp = now,
             undoneAt = null
         )

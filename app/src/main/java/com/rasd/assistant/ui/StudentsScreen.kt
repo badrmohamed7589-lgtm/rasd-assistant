@@ -1,7 +1,5 @@
 package com.rasd.assistant.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,42 +23,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.rasd.assistant.domain.ArabicText
 import com.rasd.assistant.domain.Student
 
 /**
  * قائمة الطلاب: بحث فوري، لصق أسماء متعددة الأسطر بالترتيب،
- * استيراد CSV عبر SAF، إضافة/تعديل/حذف بتأكيد (الحذف للسلة).
+ * مدخل لاستيراد ملف بمعاينة ولأسماء صورة سجل بمراجعة،
+ * إضافة/تعديل/حذف بتأكيد (الحذف للسلة).
  * بطاقة كل طالب تعرض متوسطه الفعلي (÷المقسوم الفعلي، وبطريقة
  * التقريب المختارة) مع تعديله يدويًا أو إلغاء التعديل اليدوي.
  */
 @Composable
 fun StudentsScreen(state: UiState, viewModel: RasdViewModel) {
-    val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var newName by remember { mutableStateOf("") }
     var pasteText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Student?>(null) }
     var deleting by remember { mutableStateOf<Student?>(null) }
     var editingAverage by remember { mutableStateOf<Student?>(null) }
-
-    val csvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val text = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()
-                    ?.use { it.readText() }
-            }.getOrNull()
-            if (text.isNullOrBlank()) {
-                viewModel.importStudentsCsv("")
-            } else {
-                viewModel.importStudentsCsv(text)
-            }
-        }
-    }
 
     val filtered = remember(state.students, search) {
         val query = ArabicText.normalize(search.trim())
@@ -142,13 +123,15 @@ fun StudentsScreen(state: UiState, viewModel: RasdViewModel) {
                         viewModel.addStudentsFromText(pasteText)
                         pasteText = ""
                     }
-                    BigOutlinedButton("استيراد من ملف CSV") {
-                        csvLauncher.launch(
-                            arrayOf("text/csv", "text/comma-separated-values", "text/plain")
-                        )
+                    BigOutlinedButton("استيراد أسماء ودرجات من Excel/CSV") {
+                        viewModel.navigate(Screen.Import)
+                    }
+                    BigOutlinedButton("أسماء من صورة سجل") {
+                        viewModel.navigate(Screen.PhotoNames)
                     }
                     Text(
-                        "في CSV الاسم بيكون في أول عمود، وسطر العنوان «الاسم» بيتلغي تلقائيًا.",
+                        "الاستيراد والصورة بمعاينة/مراجعة كاملة الأول، " +
+                            "ومفيش حفظ قبل تأكيدك الصريح.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }

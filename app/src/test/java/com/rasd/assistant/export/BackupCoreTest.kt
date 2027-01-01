@@ -94,7 +94,9 @@ class BackupCoreTest {
 
     @Test
     fun `إصدارات المخطط المدعومة فقط`() {
-        assertTrue(BackupCore.isSupportedSchema(1))
+        assertTrue(BackupCore.isSupportedSchema(1)) // قديمة بمجموع فقط
+        assertTrue(BackupCore.isSupportedSchema(2)) // خانات ثلاث
+        assertEquals(2, BackupCore.CURRENT_SCHEMA_VERSION)
         assertFalse(BackupCore.isSupportedSchema(0))
         assertFalse(BackupCore.isSupportedSchema(99))
         try {
@@ -201,7 +203,7 @@ class BackupCoreTest {
         assertEquals(5000L, replaced.exportedAtMillis)
 
         val preview = BackupCore.preview(incoming, current)
-        assertEquals(1, preview.schemaVersion)
+        assertEquals(2, preview.schemaVersion)
         assertEquals(5000L, preview.exportedAtMillis)
         assertEquals(listOf("فصل آخر"), preview.classNames)
         assertEquals(1, preview.studentCount)

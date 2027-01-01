@@ -109,7 +109,15 @@ fun HomeScreen(state: UiState, viewModel: RasdViewModel) {
             viewModel.navigate(Screen.Dictation)
         }
         BigOutlinedButton("قائمة الطلاب") { viewModel.navigate(Screen.Students) }
-        BigOutlinedButton("جدول الدرجات (يدوي)") { viewModel.navigate(Screen.GradesGrid) }
+        BigOutlinedButton("جدول الدرجات (خانات يدوي)") {
+            viewModel.navigate(Screen.GradesGrid)
+        }
+        BigOutlinedButton("استيراد أسماء ودرجات من Excel/CSV") {
+            viewModel.navigate(Screen.Import)
+        }
+        BigOutlinedButton("أسماء من صورة سجل") {
+            viewModel.navigate(Screen.PhotoNames)
+        }
         BigOutlinedButton("تصدير وتقارير") { viewModel.navigate(Screen.Export) }
         BigOutlinedButton("سلة المحذوفات") { viewModel.navigate(Screen.Trash) }
         BigOutlinedButton("سجل التعديلات") { viewModel.navigate(Screen.EditLog) }

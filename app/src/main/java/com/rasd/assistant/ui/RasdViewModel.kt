@@ -2,6 +2,7 @@ package com.rasd.assistant.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rasd.assistant.RasdApplication
@@ -18,25 +19,31 @@ import com.rasd.assistant.data.UndoResult
 import com.rasd.assistant.data.WriteResult
 import com.rasd.assistant.data.splitAliases
 import com.rasd.assistant.data.toDomain
-import com.rasd.assistant.data.toGradeState
+import com.rasd.assistant.data.toWeekGrade
 import com.rasd.assistant.domain.AllowedWeeks
 import com.rasd.assistant.domain.ArabicNumbers
 import com.rasd.assistant.domain.ArabicText
 import com.rasd.assistant.domain.AverageRounding
 import com.rasd.assistant.domain.CommandParser
+import com.rasd.assistant.domain.ComponentScores
 import com.rasd.assistant.domain.DictationEffect
 import com.rasd.assistant.domain.DictationEvent
 import com.rasd.assistant.domain.DictationMachine
 import com.rasd.assistant.domain.DictationStateKind
 import com.rasd.assistant.domain.EditValue
+import com.rasd.assistant.domain.GradeComponent
 import com.rasd.assistant.domain.GradeInvalidReason
 import com.rasd.assistant.domain.GradeState
+import com.rasd.assistant.domain.GradeValidation
 import com.rasd.assistant.domain.ParseResult
 import com.rasd.assistant.domain.ParserContext
 import com.rasd.assistant.domain.Student
 import com.rasd.assistant.domain.Target
+import com.rasd.assistant.domain.WeekGrade
 import com.rasd.assistant.domain.WeeksConfig
 import com.rasd.assistant.domain.formatGrade
+import com.rasd.assistant.domain.validateComponent
+import com.rasd.assistant.domain.validateGrade
 import com.rasd.assistant.export.BackupClass
 import com.rasd.assistant.export.BackupData
 import com.rasd.assistant.export.BackupGrade
@@ -49,9 +56,19 @@ import com.rasd.assistant.export.PdfExporter
 import com.rasd.assistant.export.ShareHelper
 import com.rasd.assistant.export.StudentExportData
 import com.rasd.assistant.export.XlsxExporter
+import com.rasd.assistant.importer.GradeImportParser
+import com.rasd.assistant.importer.ImportIssueSeverity
+import com.rasd.assistant.importer.ImportOptions
+import com.rasd.assistant.importer.WeekGrades as ImportWeekGrades
+import com.rasd.assistant.importer.NameImportMatch
+import com.rasd.assistant.ocr.NameReviewSession
+import com.rasd.assistant.ocr.OcrImageRef
+import com.rasd.assistant.ocr.OcrOutcome
+import com.rasd.assistant.ocr.TesseractOcrEngine
 import com.rasd.assistant.voice.AudioRecorder
 import com.rasd.assistant.voice.SpeechEngine
 import com.rasd.assistant.voice.SpeechResult
+import com.rasd.assistant.voice.VoiceDiagnostics
 import com.rasd.assistant.voice.WhisperEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +86,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * ViewModel واحد بحالة واحدة [UiState].
@@ -77,9 +95,14 @@ import kotlinx.coroutines.withContext
  * - RasdApplication.repository / RasdRepository(RasdDatabase.getInstance(context))
  * - ensureSeeded, purgeExpiredTrash, observeClasses/Settings/Trash,
  *   observeStudents, observeGrades, observeEditLog, setActiveClass,
- *   updateClass, updateSettings, addStudent, addStudentsBulk, importCsv,
- *   setStudentActive, recordGrade, recordAbsence, deleteGrade,
- *   restoreGradeById, undoLast, undoStack.
+ *   updateClass, updateSettings, addStudent, addStudentsBulk,
+ *   setStudentActive, recordGrade, recordComponents, recordComponent,
+ *   recordAbsence, deleteGrade, restoreGradeById, undoLast, undoStack,
+ *   observeWeekGrades (خانات تقييم20/واجب10/مواظبة10 ومجموع تلقائي).
+ * - الاستيراد: GradeImportParser.parse معاينة فقط، والحفظ بعد تأكيد
+ *   صريح (جديد بالترتيب، مطابق بلا تخمين، غامض/خطأ يُتخطى ويُبلَّغ).
+ * - الصور: TesseractOcrEngine في خيط خلفي على نسخة كاش، ومراجعة
+ *   NameReviewSession، والحفظ addStudentsBulk بعد تأكيد صريح فقط.
  * - التصدير: CsvExporter/XlsxExporter/PdfExporter على ClassExportData،
  *   وShareHelper للمشاركة/الحفظ، وBackupManager للنسخ الاحتياطي.
  *
@@ -118,8 +141,20 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
     private var classEntities: List<ClassEntity> = emptyList()
     private var lastWrittenEntry: GradeEntry? = null
 
+    // بايتات ملف الاستيراد الحالي لإعادة التحليل (ورقة/أسبوع بداية آخر)
+    // دون إعادة اختيار الملف؛ المعاينة نفسها في UiState.importState.
+    private var importBytes: ByteArray? = null
+    private var importFileName: String? = null
+
+    // محرك OCR يُنشأ عند أول صورة فقط (بيانات اللغة تُنسخ عند أول نداء).
+    private var ocrEngine: TesseractOcrEngine? = null
+
     private val tts = TtsSpeaker(appContext)
     private val recorder = AudioRecorder(appContext)
+    private fun diag(msg: String) {
+        VoiceDiagnostics.log(appContext, msg)
+        _state.update { it.copy(voiceDiagnostics = VoiceDiagnostics.read(appContext)) }
+    }
     private var speechEngine: SpeechEngine? = null
     private var engineLoadJob: Job? = null
     private var dictationListenJob: Job? = null
@@ -214,6 +249,15 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
     init {
+        // حالة الإذن الحقيقية من النظام، لا افتراض أنها لم تُطلب.
+        _state.update {
+            it.copy(
+                micPermissionGranted = recorder.hasPermission(),
+                voiceDiagnostics = VoiceDiagnostics.read(appContext)
+            )
+        }
+        diag("بدء التطبيق: إذن الميكروفون=${recorder.hasPermission()}")
+        if (recorder.hasPermission()) ensureSpeechEngine()
         tts.onReadyChanged = { available ->
             _state.update { it.copy(ttsArabicAvailable = available) }
         }
@@ -275,7 +319,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     TrashItem(
                         id = row.grade.id,
                         description = "درجة الأسبوع ${row.grade.week}: " +
-                            gradeStateText(row.grade.toGradeState()),
+                            weekGradeText(row.grade.toWeekGrade()),
                         studentName = row.studentName,
                         className = row.className,
                         deletedAtMillis = deletedAt
@@ -302,12 +346,12 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     launch {
-                        repository.observeGrades(classId).collect { entities ->
-                            val grades = entities.groupBy { it.studentId.toString() }
-                                .mapValues { (_, list) ->
-                                    list.associate { it.week to it.toGradeState() }
-                                }
-                            _state.update { it.copy(grades = grades) }
+                        // أسابيع بثلاث خانات حيّة من المستودع (observeWeekGrades).
+                        repository.observeWeekGrades(classId).collect { byStudent ->
+                            val weekGrades = byStudent.mapKeys { (id, _) ->
+                                id.toString()
+                            }
+                            _state.update { it.copy(weekGrades = weekGrades) }
                         }
                     }
                     launch {
@@ -339,6 +383,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { recorder.cancel() }
         tts.shutdown()
         speechEngine?.close()
+        ocrEngine?.close()
         super.onCleared()
     }
 
@@ -354,16 +399,23 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
     fun selectClass(classId: Long) {
         stopDictation()
         viewModelScope.launch { runCatching { repository.setActiveClass(classId) } }
+        // معاينة الاستيراد وجلسة الصورة مربوطتان بالفصل القديم: تُلغيان
+        // (مع حذف صورة الكاش) حتى لا تُحفظ أسماء/درجات في فصل غلط.
+        importBytes = null
+        importFileName = null
+        deletePhotoCache(_state.value.photoState.imagePath)
         _state.update {
             it.copy(
                 selectedClassId = classId,
                 students = emptyList(),
-                grades = emptyMap(),
+                weekGrades = emptyMap(),
                 averageOverrides = emptyMap(),
                 editLog = emptyList(),
                 pendingAction = null,
                 lastParseResult = null,
-                feedback = null
+                feedback = null,
+                importState = ImportUiState(),
+                photoState = PhotoNamesUiState()
             )
         }
     }
@@ -428,9 +480,18 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 var loaded: SpeechEngine? = null
                 for (path in candidates) {
-                    loaded = runCatching { WhisperEngine.fromAsset(appContext, path) }
-                        .getOrNull()
-                    if (loaded != null) break
+                    val attempt = runCatching { WhisperEngine.fromAsset(appContext, path) }
+                    attempt.onFailure { e ->
+                        VoiceDiagnostics.log(
+                            appContext,
+                            "فشل تحميل موديل $path: ${e.javaClass.simpleName}: ${e.message}"
+                        )
+                    }
+                    loaded = attempt.getOrNull()
+                    if (loaded != null) {
+                        VoiceDiagnostics.log(appContext, "حُمّل موديل الصوت: $path")
+                        break
+                    }
                 }
                 loaded
             }
@@ -442,7 +503,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         voiceEngineReady = false,
                         keyboardMode = true,
-                        voiceEngineError = "موديل الصوت مش متاح على الجهاز ده؛ " +
+                        voiceEngineError = "موديل الصوت فشل يتحمل على الجهاز ده (التفاصيل في سجل التشخيص تحت)؛ " +
                             "استخدم الكيبورد، نفس الأوامر ونفس التأكيد."
                     )
                 }
@@ -463,9 +524,15 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         ensureSpeechEngine()
         recordingPurpose =
             if (purposeIsDictation) RecordingPurpose.DICTATION else RecordingPurpose.COMMAND
-        runCatching { recorder.start() }
-            .onSuccess { _state.update { it.copy(isRecording = true) } }
+        diag("بدء تسجيل")
+        runCatching {
+            recorder.start { level ->
+                _state.update { it.copy(micLevel = level) }
+            }
+        }
+            .onSuccess { diag("الميكروفون فتح"); _state.update { it.copy(isRecording = true, micLevel = 0f) } }
             .onFailure { e ->
+                diag("فشل فتح الميكروفون: ${e.javaClass.simpleName}: ${e.message}")
                 _state.update {
                     it.copy(
                         isRecording = false,
@@ -485,18 +552,37 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         if (!_state.value.isRecording) return
         dictationListenJob?.cancel()
         val pcm = runCatching { recorder.stop() }.getOrElse { FloatArray(0) }
-        _state.update { it.copy(isRecording = false, isTranscribing = true) }
+        diag("وقف تسجيل: " + VoiceDiagnostics.stats(pcm))
+        _state.update { it.copy(isRecording = false, isTranscribing = true, micLevel = 0f) }
         viewModelScope.launch {
             engineLoadJob?.join()
             val engine = speechEngine
-            if (engine == null || pcm.isEmpty()) {
+            if (engine == null || pcm.isEmpty() || VoiceDiagnostics.isSilent(pcm)) {
+                diag(
+                    when {
+                        pcm.isEmpty() -> "لا عينات صوتية"
+                        VoiceDiagnostics.isSilent(pcm) -> "الصوت المسجل صامت تقريبًا"
+                        else -> "محرك الصوت غير جاهز بعد انتظار التحميل"
+                    }
+                )
                 _state.update {
                     it.copy(
                         isTranscribing = false,
                         keyboardMode = true,
                         feedback = CommandFeedback(
-                            title = if (pcm.isEmpty()) "مسمعتش حاجة" else "محرك الصوت مش جاهز",
-                            detail = "جرّب تاني واتكلم قريب من المايك، أو اكتب الأمر.",
+                            title = when {
+                                pcm.isEmpty() || VoiceDiagnostics.isSilent(pcm) ->
+                                    "مسمعتش صوتك"
+                                else -> "محرك الصوت مش جاهز"
+                            },
+                            detail = when {
+                                pcm.isEmpty() ->
+                                    "التسجيل وقف قبل ما يلقط صوت. اضغط زر الكلام، اتكلم، وبعدين اضغطه تاني للإيقاف."
+                                VoiceDiagnostics.isSilent(pcm) ->
+                                    "الميكروفون فتح بس الصوت واصل ضعيف جدًا أو صامت. قرّب الموبايل واتكلم بصوت واضح، وشوف مؤشر مستوى الصوت بيتحرك."
+                                else ->
+                                    "الموديل لسه بيتحمل أو فشل تحميله. استنى ثواني وجرّب، والتفاصيل في سجل التشخيص."
+                            },
                             nextStep = "اضغط المايك واتكلم، أو اكتب في خانة الكيبورد.",
                             isError = true
                         )
@@ -508,6 +594,13 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                 engine.transcribe(pcm, AudioRecorder.SAMPLE_RATE)
             }
             _state.update { it.copy(isTranscribing = false) }
+            diag(
+                when (result) {
+                    is SpeechResult.Success -> "نص مفهوم: «${result.text}»"
+                    is SpeechResult.Failure -> "فشل تحويل: ${result.reason}"
+                    SpeechResult.NeedsManualInput -> "المحرك طلب إدخالًا يدويًا"
+                }
+            )
             when (result) {
                 is SpeechResult.Success -> {
                     if (recordingPurpose == RecordingPurpose.DICTATION) {
@@ -531,6 +624,12 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    /** نقرة تبدأ ونقرة توقف وتحوّل — أوضح من الضغط المطوّل. */
+    fun toggleRecording(purposeIsDictation: Boolean = false) {
+        if (_state.value.isRecording) stopRecordingAndTranscribe()
+        else startRecording(purposeIsDictation)
     }
 
     fun cancelRecording() {
@@ -564,28 +663,52 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             is ParseResult.Record -> {
                 val student = result.student
                 if (student == null) return needStudentsFirst(result.rawName)
+                // خانات مذكورة تُدمج فوق الحالية، وبلا خانات مجموع صريح.
+                val components = result.components
                 preparePending(
-                    student, result.week, GradeState.Recorded(result.value),
-                    verb = "تسجيل درجة"
+                    student, result.week,
+                    write = if (components != null) {
+                        PendingWrite.Components(components)
+                    } else {
+                        PendingWrite.Total(result.value)
+                    },
+                    verb = if (components != null) "تسجيل خانات" else "تسجيل درجة"
                 )
             }
             is ParseResult.RecordAbsence -> {
                 val student = result.student
                 if (student == null) return needStudentsFirst(result.rawName)
-                preparePending(student, result.week, GradeState.Absent, verb = "تسجيل غياب")
+                preparePending(
+                    student, result.week, PendingWrite.Absence,
+                    verb = "تسجيل غياب"
+                )
             }
             is ParseResult.Edit -> resolveTarget(result.target) { entry ->
-                val newState = editValueToState(result.newValue)
                 preparePending(
                     studentId = entry.studentId, studentName = entry.studentName,
-                    week = entry.week, newState = newState, verb = "تعديل"
+                    week = entry.week,
+                    write = editToWrite(
+                        result.newValue, result.component, result.components
+                    ),
+                    verb = "تعديل"
                 )
             }
             is ParseResult.Delete -> resolveTarget(result.target) { entry ->
+                // خانة بعينها تُمسح وحدها، وبلا خانة الأسبوع كله للسلة.
+                val component = result.component
                 preparePending(
                     studentId = entry.studentId, studentName = entry.studentName,
-                    week = entry.week, newState = GradeState.Deleted,
-                    verb = "مسح", isDelete = true
+                    week = entry.week,
+                    write = if (component != null) {
+                        PendingWrite.Component(component, null)
+                    } else {
+                        PendingWrite.DeleteWeek
+                    },
+                    verb = if (component != null) {
+                        "مسح خانة ${component.shortName}"
+                    } else {
+                        "مسح"
+                    }
                 )
             }
             is ParseResult.Retrieve -> showRetrieve(result)
@@ -604,11 +727,16 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                 if (pending == null) {
                     feedback("مفيش عملية مستنية تصحيح", "قول الأمر كامل من الأول.", isError = true)
                 } else {
-                    val corrected = pending.copy(
-                        newState = editValueToState(result.newValue),
-                        isDelete = false
+                    val write = editToWrite(
+                        result.newValue, result.component, result.components
                     )
-                    val described = corrected.copy(description = describePending(corrected))
+                    val corrected = pending.copy(
+                        write = write,
+                        resulting = resultingWeekGrade(pending.previous, write)
+                    )
+                    val described = corrected.copy(
+                        description = describePending(corrected, verb = "تصحيح")
+                    )
                     _state.update { it.copy(pendingAction = described) }
                     speakIfEnabled(described.description)
                 }
@@ -625,7 +753,10 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             )
             is ParseResult.NeedGrade -> feedback(
                 title = "الدرجة كام؟",
-                detail = "الأمر ناقصه الدرجة (أو غايب).",
+                detail = result.component?.let { component ->
+                    "الأمر ناقصه درجة ${component.arabicName} " +
+                        "(من ${formatGrade(component.maxScore)})."
+                } ?: "الأمر ناقصه الدرجة (أو غايب).",
                 nextStep = "اكتب الدرجة تحت واضغط تنفيذ، أو قول الأمر كامل."
             )
             is ParseResult.Ambiguous -> feedback(
@@ -650,9 +781,14 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             is ParseResult.InvalidGrade -> feedback(
                 title = "درجة غير صالحة: ${formatGrade(result.value)}",
                 detail = when (result.reason) {
-                    GradeInvalidReason.OUT_OF_RANGE ->
-                        "الدرجة لازم تكون من صفر لحد ${formatGrade(_state.value.maxScore)} " +
+                    GradeInvalidReason.OUT_OF_RANGE -> result.component?.let { component ->
+                        "خانة ${component.arabicName} حدها من صفر لحد " +
+                            "${formatGrade(component.maxScore)}. مش هاقصّها ولا أقرّبها."
+                    } ?: (
+                        "الدرجة لازم تكون من صفر لحد " +
+                            "${formatGrade(_state.value.maxScore)} " +
                             "(النهاية العظمى). مش هاقصّها ولا أقرّبها."
+                        )
                     GradeInvalidReason.NOT_HALF_STEP ->
                         "الدرجة لازم تكون برقم صحيح أو ونص (١٨ أو ١٨٫٥ مثلًا)."
                     GradeInvalidReason.NOT_A_NUMBER -> "دي مش درجة رقمية مفهومة."
@@ -697,10 +833,26 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun editValueToState(value: EditValue): GradeState = when (value) {
-        is EditValue.Score -> GradeState.Recorded(value.value)
-        EditValue.Absence -> GradeState.Absent
-        EditValue.Cleared -> GradeState.Unrecorded
+    /**
+     * تحويل تعديل/تصحيح المحلل إلى كتابة خانات: عدة خانات معًا تغلب،
+     * ودرجة خانة واحدة تحمل خانتها، ومسح مع خانة يمسحها وحدها،
+     * وبلا خانة مجموع الأسبوع/غيابه/مسحه كله.
+     */
+    private fun editToWrite(
+        newValue: EditValue,
+        component: GradeComponent?,
+        components: ComponentScores?
+    ): PendingWrite = when {
+        components != null -> PendingWrite.Components(components)
+        newValue is EditValue.Score && newValue.component != null ->
+            PendingWrite.Component(newValue.component, newValue.value)
+        newValue is EditValue.Score && component != null ->
+            PendingWrite.Component(component, newValue.value)
+        newValue is EditValue.Score -> PendingWrite.Total(newValue.value)
+        newValue == EditValue.Absence -> PendingWrite.Absence
+        newValue == EditValue.Cleared && component != null ->
+            PendingWrite.Component(component, null)
+        else -> PendingWrite.DeleteWeek
     }
 
     private fun resolveTarget(target: Target, onResolved: (GradeEntry) -> Unit) {
@@ -713,7 +865,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     onResolved(
                         GradeEntry(
                             student.id, student.name, target.week,
-                            _state.value.gradeOf(student.id, target.week)
+                            _state.value.weekGradeOf(student.id, target.week)
                         )
                     )
                 }
@@ -735,7 +887,7 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                                 ?: "الطالب"
                             GradeEntry(
                                 studentId.toString(), name, week,
-                                _state.value.gradeOf(studentId.toString(), week)
+                                _state.value.weekGradeOf(studentId.toString(), week)
                             )
                         }
                     }
@@ -756,29 +908,27 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
     private fun preparePending(
         student: Student,
         week: Int,
-        newState: GradeState,
-        verb: String,
-        isDelete: Boolean = false
-    ) = preparePending(student.id, student.name, week, newState, verb, isDelete)
+        write: PendingWrite,
+        verb: String
+    ) = preparePending(student.id, student.name, week, write, verb)
 
     private fun preparePending(
         studentId: String,
         studentName: String,
         week: Int,
-        newState: GradeState,
-        verb: String,
-        isDelete: Boolean = false
+        write: PendingWrite,
+        verb: String
     ) {
-        val previous = _state.value.gradeOf(studentId, week)
+        val previous = _state.value.weekGradeOf(studentId, week)
         val pending = PendingAction(
             studentId = studentId,
             studentName = studentName,
             week = week,
-            newState = newState,
-            previousState = previous,
-            description = "",
-            isDelete = isDelete
-        ).let { it.copy(description = "$verb: " + describePending(it)) }
+            write = write,
+            previous = previous,
+            resulting = resultingWeekGrade(previous, write),
+            description = ""
+        ).let { it.copy(description = describePending(it, verb)) }
         _state.update {
             it.copy(
                 pendingAction = pending,
@@ -793,15 +943,111 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         speakIfEnabled(pending.description + ". أأكد؟ قول أيوه أو لأ.")
     }
 
-    private fun describePending(p: PendingAction): String {
-        val newText = when (val s = p.newState) {
-            is GradeState.Recorded -> "درجة ${formatGrade(s.value)} من ${formatGrade(_state.value.maxScore)}"
-            GradeState.Absent -> "غائب"
-            GradeState.Unrecorded -> "غير مرصود (—)"
-            GradeState.Deleted -> "مسح الدرجة"
+    /**
+     * معاينة الأسبوع بعد الكتابة بنفس دلالات المستودع: الخانات المذكورة
+     * تُدمج فوق الحالية، وفوق غياب/مسح/مجموع قديم تبدأ من المذكور فقط،
+     * ومسح آخر خانة يجعل الأسبوع ممسوحًا، والمجموع الصريح بلا خانات.
+     */
+    private fun resultingWeekGrade(
+        previous: WeekGrade,
+        write: PendingWrite
+    ): WeekGrade = when (write) {
+        is PendingWrite.Components -> {
+            val base = if (previous.isDeleted || previous.isAbsent ||
+                previous.isLegacyTotalOnly
+            ) {
+                ComponentScores.EMPTY
+            } else {
+                previous.components
+            }
+            WeekGrade(components = base.mergedWith(write.components))
         }
-        return "${p.studentName}، الأسبوع ${p.week}: " +
-            "من «${gradeStateText(p.previousState)}» إلى «$newText»"
+        is PendingWrite.Component -> {
+            val value = write.value
+            if (value != null) {
+                val base = if (previous.isDeleted || previous.isAbsent ||
+                    previous.isLegacyTotalOnly
+                ) {
+                    ComponentScores.EMPTY
+                } else {
+                    previous.components
+                }
+                WeekGrade(components = base.with(write.component, value))
+            } else {
+                val remaining = previous.components.with(write.component, null)
+                if (remaining.isEmpty) {
+                    previous.copy(isDeleted = true)
+                } else {
+                    WeekGrade(components = remaining)
+                }
+            }
+        }
+        is PendingWrite.Total -> WeekGrade(legacyTotal = write.value)
+        PendingWrite.Absence -> WeekGrade.ABSENT
+        PendingWrite.DeleteWeek -> previous.copy(isDeleted = true)
+    }
+
+    /**
+     * وصف التأكيد بالخانات والمجموع قبل/بعد، مع تنبيه صريح عند أي
+     * استبدال: مجموع صريح فوق خانات، أو خانات فوق مجموع قديم/غياب.
+     */
+    private fun describePending(p: PendingAction, verb: String): String {
+        val warnings = mutableListOf<String>()
+        when (val write = p.write) {
+            is PendingWrite.Components -> {
+                if (p.previous.isLegacyTotalOnly) {
+                    warnings += "هيستبدل المجموع القديم بلا خانات بالخانات " +
+                        "المذكورة بس (القديم في سجل التعديلات وقابل للتراجع)"
+                } else if (p.previous.isAbsent) {
+                    warnings += "هيستبدل الغياب بالخانات المذكورة"
+                } else if (!p.previous.components.isEmpty &&
+                    write.components.presentCount <
+                    GradeComponent.entries.size
+                ) {
+                    warnings += "الخانات غير المذكورة تفضل زي ما هي"
+                }
+            }
+            is PendingWrite.Component -> {
+                if (write.value == null) {
+                    warnings += if (p.resulting.isDeleted) {
+                        "دي آخر خانة مرصودة، فالأسبوع كله هيبقى غير مرصود " +
+                            "وقيمته في السلة للاسترجاع"
+                    } else {
+                        "باقي خانات الأسبوع تفضل زي ما هي"
+                    }
+                } else if (p.previous.isLegacyTotalOnly) {
+                    warnings += "هيستبدل المجموع القديم بلا خانات بخانة " +
+                        "${write.component.shortName} بس (القديم في سجل " +
+                        "التعديلات وقابل للتراجع)"
+                } else if (p.previous.isAbsent) {
+                    warnings += "هيستبدل الغياب بخانة ${write.component.shortName}"
+                }
+            }
+            is PendingWrite.Total -> {
+                if (!p.previous.components.isEmpty) {
+                    warnings += "هيستبدل الخانات الحالية بمجموع بلا خانات " +
+                        "(الخانات في سجل التعديلات وقابلة للتراجع)"
+                } else if (p.previous.isAbsent) {
+                    warnings += "هيستبدل الغياب بالمجموع ده"
+                }
+            }
+            PendingWrite.Absence -> {
+                if (p.previous.isObserved && !p.previous.isAbsent) {
+                    warnings += "هيستبدل الدرجة الحالية بغياب"
+                }
+            }
+            PendingWrite.DeleteWeek -> {
+                warnings += "المسح ناعم: القيمة في السلة ٣٠ يوم للاسترجاع"
+            }
+        }
+        val warningText = if (warnings.isEmpty()) {
+            ""
+        } else {
+            " تنبيه: " + warnings.joinToString("؛ ") + "."
+        }
+        return "$verb: ${p.studentName}، الأسبوع ${p.week}: " +
+            "من «${weekGradeText(p.previous)}» إلى " +
+            "«${weekGradeText(p.resulting)}».$warningText"
     }
 
     /** التنفيذ الفعلي — لا يُستدعى إلا بعد تأكيد صريح. */
@@ -814,12 +1060,19 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             val studentIdLong = pending.studentId.toLongOrNull()
             runCatching {
                 requireNotNull(studentIdLong) { "طالب غير محفوظ" }
-                when (val newState = pending.newState) {
-                    is GradeState.Recorded ->
-                        repository.recordGrade(studentIdLong, pending.week, newState.value)
-                    GradeState.Absent ->
+                when (val write = pending.write) {
+                    is PendingWrite.Components -> repository.recordComponents(
+                        studentIdLong, pending.week, write.components
+                    )
+                    is PendingWrite.Component -> repository.recordComponent(
+                        studentIdLong, pending.week, write.component, write.value
+                    )
+                    is PendingWrite.Total -> repository.recordGrade(
+                        studentIdLong, pending.week, write.value
+                    )
+                    PendingWrite.Absence ->
                         repository.recordAbsence(studentIdLong, pending.week)
-                    GradeState.Deleted, GradeState.Unrecorded ->
+                    PendingWrite.DeleteWeek ->
                         repository.deleteGrade(studentIdLong, pending.week)
                 }
             }.onSuccess { result ->
@@ -837,7 +1090,8 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     return@onSuccess
                 }
                 lastWrittenEntry = GradeEntry(
-                    pending.studentId, pending.studentName, pending.week, pending.newState
+                    pending.studentId, pending.studentName, pending.week,
+                    pending.resulting
                 )
                 _state.update {
                     it.copy(
@@ -929,21 +1183,26 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         val student = result.student ?: return needStudentsFirst(result.rawName)
         val s = _state.value
         if (result.week != null) {
-            val state = s.gradeOf(student.id, result.week)
+            val weekGrade = s.weekGradeOf(student.id, result.week)
+            val component = result.component
+            val detail = if (component != null) {
+                "${componentText(component, weekGrade.components[component])}، " +
+                    "والأسبوع كله: ${weekGradeText(weekGrade)}"
+            } else {
+                weekGradeText(weekGrade)
+            }
             feedback(
-                title = "${student.name} — الأسبوع ${result.week}: ${gradeStateText(state)}",
+                title = "${student.name} — الأسبوع ${result.week}: $detail",
                 nextStep = "قول «متوسط ${student.name}» للمتوسط، أو أمر جديد."
             )
-            speakIfEnabled(
-                "${student.name} الأسبوع ${result.week} ${gradeStateText(state)}"
-            )
+            speakIfEnabled("${student.name} الأسبوع ${result.week} $detail")
         } else {
             val avg = s.computedAverageOf(student.id)
             val override = s.averageOverrideOf(student.id)
-            val current = s.gradeOf(student.id, s.currentWeek)
+            val current = s.weekGradeOf(student.id, s.currentWeek)
             feedback(
                 title = "${student.name}: الأسبوع الحالي ${s.currentWeek} = " +
-                    gradeStateText(current),
+                    weekGradeText(current),
                 detail = "المتوسط (÷${s.effectiveDivisor}) = " +
                     formatAverageDisplay(avg.average, s.averageRounding, override) +
                     (if (override != null) " (معدّل يدويًا)" else "") +
@@ -983,13 +1242,9 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** إدخال يدوي من جدول الدرجات: يمر بنفس التأكيد قبل الحفظ. */
-    fun prepareManualGrade(student: Student, week: Int, newState: GradeState) {
-        preparePending(
-            student, week, newState,
-            verb = "إدخال يدوي",
-            isDelete = newState is GradeState.Deleted
-        )
+    /** إدخال يدوي من جدول الدرجات (خانات/خانة/مجموع/غياب/مسح): نفس التأكيد. */
+    fun prepareManualGrade(student: Student, week: Int, write: PendingWrite) {
+        preparePending(student, week, write, verb = "إدخال يدوي")
     }
 
     // ---------- الطلاب ----------
@@ -1011,27 +1266,6 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
         addStudents(names)
     }
 
-    /** استيراد CSV عبر المستودع: الاسم أول عمود، والعنوان يُتخطى، والفاسد يُبلَّغ. */
-    fun importStudentsCsv(csvText: String) {
-        val classId = _state.value.selectedClassId ?: return
-        if (csvText.isBlank()) {
-            showMessage("ملف CSV فاضي أو مفيهوش أسماء.")
-            return
-        }
-        viewModelScope.launch {
-            runCatching { repository.importCsv(classId, csvText) }
-                .onSuccess { result ->
-                    val skipped = if (result.skippedLines.isEmpty()) {
-                        ""
-                    } else {
-                        " واتخطت أسطر: ${result.skippedLines.joinToString("، ")}"
-                    }
-                    showMessage("اتستورد ${result.imported} طالب$skipped")
-                }
-                .onFailure { showMessage("الاستيراد فشل: ${it.message}") }
-        }
-    }
-
     private fun addStudents(names: List<String>) {
         val classId = _state.value.selectedClassId ?: return
         if (names.isEmpty()) {
@@ -1042,6 +1276,588 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repository.addStudentsBulk(classId, names) }
                 .onSuccess { ids -> showMessage("اتضاف ${ids.size} طالب بالترتيب.") }
                 .onFailure { showMessage("الإضافة فشلت: ${it.message}") }
+        }
+    }
+
+
+    // ---------- استيراد أسماء ودرجات من CSV/XLSX (معاينة ثم تأكيد) ----------
+
+    /**
+     * اختيار ملف عبر SAF: قراءة بايتاته وتحليله معاينة فقط
+     * (GradeImportParser لا يحفظ شيئًا). الحفظ في [confirmImportSave]
+     * بعد تأكيد صريح من شاشة الاستيراد، ولا حفظ تلقائي أبدًا.
+     * المطابقة ضد النشطين وغير النشطين معًا حتى لا يُنشأ طالب مكرر
+     * لمن هو محذوف من الكشف؛ صف غير النشط يُتخطى ويُبلَّغ عند الحفظ.
+     */
+    fun onImportFilePicked(uri: Uri) {
+        val classId = _state.value.selectedClassId ?: return
+        val chosenDefaultWeek = _state.value.importState.defaultWeek
+            ?: _state.value.currentWeek
+        _state.update {
+            it.copy(
+                importState = ImportUiState(
+                    classId = classId,
+                    defaultWeek = chosenDefaultWeek,
+                    busy = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val (bytes, displayName) = withContext(Dispatchers.IO) {
+                    val name = queryDisplayName(uri)
+                    val data = appContext.contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes() }
+                        ?: throw IllegalStateException("تعذر قراءة الملف المختار")
+                    require(data.size <= MAX_IMPORT_BYTES) {
+                        "الملف كبير أكثر من اللازم (الحد ٢٠ ميجا)؛ " +
+                            "راجع إن ده ملف الكشف الصح"
+                    }
+                    data to name
+                }
+                importBytes = bytes
+                importFileName = displayName
+                parseImportPreview(
+                    defaultWeek = chosenDefaultWeek,
+                    sheetName = null
+                )
+            }.onFailure { e ->
+                importBytes = null
+                importFileName = null
+                _state.update {
+                    it.copy(
+                        importState = ImportUiState(
+                            classId = classId,
+                            error = "قراءة الملف فشلت: ${e.message}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** إعادة تحليل نفس الملف بأسبوع بداية أو ورقة أخرى، بلا إعادة اختيار. */
+    fun reparseImport(defaultWeek: Int? = null, sheetName: String? = null) {
+        if (_state.value.importState.busy) return
+        if (importBytes == null) {
+            // اختيار أسبوع البداية قبل اختيار الملف يُحفظ للمعاينة الجاية.
+            if (defaultWeek != null) {
+                _state.update {
+                    it.copy(
+                        importState = it.importState.copy(
+                            defaultWeek = defaultWeek
+                        )
+                    )
+                }
+            }
+            return
+        }
+        val current = _state.value.importState
+        viewModelScope.launch {
+            runCatching {
+                parseImportPreview(
+                    defaultWeek = defaultWeek ?: current.defaultWeek
+                        ?: _state.value.currentWeek,
+                    sheetName = sheetName ?: current.sheetName
+                )
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        importState = it.importState.copy(
+                            busy = false,
+                            error = "إعادة تحليل الملف فشلت: ${e.message}"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun parseImportPreview(defaultWeek: Int, sheetName: String?) {
+        val bytes = importBytes ?: return
+        val s = _state.value
+        val classId = s.selectedClassId ?: return
+        _state.update {
+            it.copy(
+                importState = it.importState.copy(
+                    classId = classId,
+                    fileName = importFileName,
+                    defaultWeek = defaultWeek,
+                    sheetName = sheetName,
+                    busy = true,
+                    error = null,
+                    report = null
+                )
+            )
+        }
+        val existing = s.students + s.inactiveStudents
+        val preview = withContext(Dispatchers.Default) {
+            GradeImportParser.parse(
+                bytes = bytes,
+                fileName = importFileName,
+                existingStudents = existing,
+                options = ImportOptions(
+                    defaultWeek = defaultWeek,
+                    sheetName = sheetName
+                )
+            )
+        }
+        // الفصل أو الملف قد يتغير أثناء التحليل: لا نعرض معاينة قديمة.
+        if (_state.value.selectedClassId != classId || importBytes !== bytes) return
+        _state.update {
+            it.copy(
+                importState = it.importState.copy(
+                    preview = preview,
+                    sheetName = preview.sheetName ?: sheetName,
+                    busy = false
+                )
+            )
+        }
+    }
+
+    fun clearImport() {
+        importBytes = null
+        importFileName = null
+        _state.update { it.copy(importState = ImportUiState()) }
+    }
+
+    /**
+     * حفظ الاستيراد بعد تأكيد المستخدم الصريح في الحوار فقط:
+     * - الصفوف الجاهزة فقط؛ الغامض وذو الأخطاء يُتخطى ويُبلَّغ بسببه.
+     * - الجديد يُضاف بالترتيب (رقم جلوس تسلسلي بعد آخر طالب)،
+     *   والمطابق تامًا/مطبّعًا تُحفظ درجاته على الطالب نفسه بلا تخمين.
+     * - خانات الأسبوع تُدمج فوق الحالية (الفارغ في الملف لا يمسح
+     *   الموجود)، والمجموع وحده يستبدل الخانات، والغياب يستبدل الدرجة.
+     * - أسبوع غير مسموح أو قيمة ليست بخطوة نص تُتخطى وتُبلَّغ.
+     */
+    fun confirmImportSave() {
+        val s = _state.value
+        val importState = s.importState
+        val preview = importState.preview ?: return
+        val classId = s.selectedClassId ?: return
+        if (importState.busy || importState.classId != classId ||
+            !preview.isUsable
+        ) {
+            return
+        }
+        val inactiveIds = s.inactiveStudents.map { it.id }.toSet()
+        val allowedWeeks = s.allowedWeeks.toSet()
+        _state.update {
+            it.copy(importState = it.importState.copy(busy = true, error = null))
+        }
+        viewModelScope.launch {
+            val skipped = mutableListOf<String>()
+            val notes = mutableListOf<String>()
+            var newStudents = 0
+            var matchedStudents = 0
+            var gradeWeeksSaved = 0
+            runCatching {
+                preview.rows.filterNot { it.isReady }.forEach { row ->
+                    val reason = when {
+                        row.match is NameImportMatch.Ambiguous ->
+                            "مطابقة غامضة بين: " + row.match.candidates
+                                .joinToString("، ") { it.name }
+                        else -> row.issues
+                            .filter { it.severity == ImportIssueSeverity.ERROR }
+                            .joinToString("؛ ") { it.messageAr }
+                            .ifBlank { "غير جاهز للحفظ" }
+                    }
+                    skipped += "صف ${row.sourceRowNumber} «${row.name}»: $reason"
+                }
+                // الطلاب الجدد دفعة واحدة بترتيب الملف، ثم درجات الكل.
+                val readyRows = preview.readyRows
+                val newRows = readyRows.filter {
+                    it.match is NameImportMatch.NewStudent
+                }
+                val newIds = if (newRows.isEmpty()) {
+                    emptyList()
+                } else {
+                    repository.addStudentsBulk(classId, newRows.map { it.name })
+                }
+                newStudents = newIds.size
+                val idByRow = mutableMapOf<Int, Long>()
+                newRows.forEachIndexed { index, row ->
+                    idByRow[row.sourceRowNumber] = newIds[index]
+                    val assignedSeat = repository.getStudent(newIds[index])
+                        ?.seatNumber
+                    if (row.seatNumber != null && assignedSeat != null &&
+                        row.seatNumber != assignedSeat
+                    ) {
+                        notes += "«${row.name}» رقم جلوسه في الملف " +
+                            "${row.seatNumber} وبقى $assignedSeat " +
+                            "(تسلسلي بعد آخر طالب في الفصل)"
+                    }
+                }
+                readyRows.forEach { row ->
+                    val studentId: Long? = when (val match = row.match) {
+                        is NameImportMatch.Exact -> match.studentId.toLongOrNull()
+                        is NameImportMatch.Normalized ->
+                            match.studentId.toLongOrNull()
+                        is NameImportMatch.NewStudent ->
+                            idByRow[row.sourceRowNumber]
+                        is NameImportMatch.Ambiguous -> null
+                    }
+                    if (studentId == null) {
+                        skipped += "صف ${row.sourceRowNumber} «${row.name}»: " +
+                            "تعذر ربطه بطالب"
+                        return@forEach
+                    }
+                    if (studentId.toString() in inactiveIds) {
+                        skipped += "صف ${row.sourceRowNumber} «${row.name}»: " +
+                            "موجود لكن محذوف من الكشف النشط؛ استرجعه من " +
+                            "قائمة الطلاب الأول وبعدين أعد الاستيراد"
+                        return@forEach
+                    }
+                    if (row.match !is NameImportMatch.NewStudent) {
+                        matchedStudents++
+                    }
+                    row.weeks.filter { it.hasAnyValue }.forEach { weekGrades ->
+                        val week = weekGrades.week
+                        if (week !in allowedWeeks) {
+                            skipped += "«${row.name}» أسبوع $week: مش من " +
+                                "الأسابيع المسموحة، اتخطى (ضيفه من " +
+                                "الإعدادات وأعد الاستيراد لو قصدك)"
+                            return@forEach
+                        }
+                        runCatching {
+                            saveImportedWeek(studentId, weekGrades, row.name, notes)
+                        }.onSuccess { saved ->
+                            if (saved) gradeWeeksSaved++
+                        }.onFailure { e ->
+                            skipped += "«${row.name}» أسبوع $week: " +
+                                (e.message ?: "فشل الحفظ")
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                notes += "توقف الحفظ عند خطأ: ${e.message}؛ " +
+                    "اللي اتحفظ قبلها مذكور في التقرير"
+            }
+            val report = ImportSaveReport(
+                newStudents = newStudents,
+                matchedStudents = matchedStudents,
+                gradeWeeksSaved = gradeWeeksSaved,
+                skipped = skipped,
+                notes = notes
+            )
+            _state.update {
+                it.copy(
+                    importState = it.importState.copy(
+                        busy = false,
+                        report = report
+                    )
+                )
+            }
+            showMessage(
+                "خلص الاستيراد: $newStudents طالب جديد، " +
+                    "$gradeWeeksSaved أسبوع درجات، " +
+                    "${skipped.size} متخطي. راجع التقرير في الشاشة."
+            )
+        }
+    }
+
+    /** حفظ أسبوع مستورد واحد؛ true إن حُفظ فعلًا. القيم الفاسدة تُرفض بلا قصّ. */
+    private suspend fun saveImportedWeek(
+        studentId: Long,
+        weekGrades: ImportWeekGrades,
+        studentName: String,
+        notes: MutableList<String>
+    ): Boolean {
+        if (weekGrades.absent) {
+            repository.recordAbsence(studentId, weekGrades.week)
+            return true
+        }
+        val components = ComponentScores(
+            assessment = weekGrades.assessment?.also {
+                requireValidComponent(it, GradeComponent.ASSESSMENT)
+            },
+            homework = weekGrades.homework?.also {
+                requireValidComponent(it, GradeComponent.HOMEWORK)
+            },
+            attendance = weekGrades.attendance?.also {
+                requireValidComponent(it, GradeComponent.ATTENDANCE)
+            }
+        )
+        if (!components.isEmpty) {
+            repository.recordComponents(studentId, weekGrades.week, components)
+            val declaredTotal = weekGrades.total
+            if (declaredTotal != null &&
+                (weekGrades.componentSum == null || weekGrades.totalMismatch)
+            ) {
+                notes += "«$studentName» أسبوع ${weekGrades.week}: المجموع " +
+                    "المكتوب ${formatGrade(declaredTotal)} لم يُحفظ؛ " +
+                    "الخانات هي المعتمدة ومجموعها " +
+                    "${formatGrade(components.total)}"
+            }
+            return true
+        }
+        val total = weekGrades.total ?: return false
+        when (val validation = validateGrade(total)) {
+            is GradeValidation.Valid -> Unit
+            is GradeValidation.Invalid -> throw IllegalArgumentException(
+                "مجموع ${formatGrade(total)} غير صالح (${validation.reason})؛ " +
+                    "لازم من صفر لحد 40 وبخطوة نص"
+            )
+        }
+        repository.recordGrade(studentId, weekGrades.week, total)
+        return true
+    }
+
+    private fun requireValidComponent(value: Double, component: GradeComponent) {
+        when (val validation = validateComponent(value, component)) {
+            is GradeValidation.Valid -> Unit
+            is GradeValidation.Invalid -> throw IllegalArgumentException(
+                "خانة ${component.arabicName} قيمتها ${formatGrade(value)} " +
+                    "غير صالحة (${validation.reason})؛ حدها " +
+                    "${formatGrade(component.maxScore)} وبخطوة نص"
+            )
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                cursor.getString(0)?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    // ---------- أسماء من صورة سجل (OCR مطبوع، مراجعة ثم تأكيد) ----------
+
+    /**
+     * صورة من منتقي النظام: تُنسخ إلى cacheDir/ocr ثم يقرأها
+     * TesseractOcrEngine في خيط خلفي. النتيجة اقتراحات مراجعة فقط؛
+     * لا حفظ تلقائي أبدًا، والفشل يفتح إدخالًا يدويًا/لصقًا في نفس
+     * الجلسة. الصورة المقصوصة على عمود الأسماء هي المسار المعتمد.
+     */
+    fun onPhotoPicked(uri: Uri) {
+        val classId = _state.value.selectedClassId ?: return
+        val previousPath = _state.value.photoState.imagePath
+        _state.update {
+            it.copy(
+                photoState = PhotoNamesUiState(classId = classId, busy = true)
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val imageFile = withContext(Dispatchers.IO) {
+                    copyPhotoToCache(uri)
+                }
+                if (previousPath != null && previousPath != imageFile.absolutePath) {
+                    deletePhotoCache(previousPath)
+                }
+                val outcome = withContext(Dispatchers.Default) {
+                    val engine = ocrEngine
+                        ?: TesseractOcrEngine(appContext).also { ocrEngine = it }
+                    engine.recognize(imageFile.absolutePath)
+                }
+                if (_state.value.selectedClassId != classId) {
+                    // الفصل اتغير أثناء القراءة: لا جلسة لفصل غلط.
+                    deletePhotoCache(imageFile.absolutePath)
+                    return@runCatching
+                }
+                val imageRef = OcrImageRef(imageFile.absolutePath)
+                val (session, error) = when (outcome) {
+                    is OcrOutcome.Success -> {
+                        val parsed = NameReviewSession.fromOcr(
+                            imageRef, outcome.result
+                        )
+                        parsed to if (parsed.entries.isEmpty()) {
+                            "المحرك مقراش أسماء واضحة من الصورة دي. قصّ " +
+                                "عمود الأسماء بس وصوّر بإضاءة أحسن، أو " +
+                                "اكتب/الصق الأسماء يدويًا تحت."
+                        } else {
+                            null
+                        }
+                    }
+                    is OcrOutcome.Failure -> NameReviewSession.manual(imageRef) to
+                        ("قراءة الصورة فشلت: ${outcome.message} " +
+                            "اكتب الأسماء يدويًا أو الصقها تحت، " +
+                            "بنفس المراجعة والحفظ.")
+                    OcrOutcome.NeedsManualEntry ->
+                        NameReviewSession.manual(imageRef) to
+                            "اكتب الأسماء يدويًا أو الصقها تحت."
+                }
+                _state.update {
+                    it.copy(
+                        photoState = PhotoNamesUiState(
+                            classId = classId,
+                            imagePath = imageFile.absolutePath,
+                            session = session,
+                            error = error
+                        )
+                    )
+                }
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        photoState = PhotoNamesUiState(
+                            classId = classId,
+                            session = NameReviewSession.manual(null),
+                            error = "نسخ/قراءة الصورة فشل: ${e.message} " +
+                                "اكتب الأسماء يدويًا أو الصقها تحت."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun copyPhotoToCache(uri: Uri): File {
+        val dir = File(appContext.cacheDir, "ocr").apply { mkdirs() }
+        val extension = appContext.contentResolver.getType(uri)
+            ?.substringAfter('/', "")
+            ?.filter { it.isLetterOrDigit() }
+            ?.takeIf { it.isNotEmpty() && it.length <= 5 }
+            ?: "img"
+        val target = File(
+            dir, "names-${System.currentTimeMillis()}.$extension"
+        )
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("تعذر فتح الصورة المختارة")
+        input.use { stream ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_PHOTO_BYTES) {
+                        "الصورة كبيرة أكثر من اللازم (الحد ٣٠ ميجا)"
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        }
+        require(target.length() > 0L) { "الصورة المختارة فارغة" }
+        return target
+    }
+
+    /** جلسة يدوية فارغة بلا صورة (سجل خط يد أو بلا صورة أصلًا). */
+    fun startManualPhotoNames() {
+        val classId = _state.value.selectedClassId ?: return
+        val current = _state.value.photoState
+        if (current.session != null && current.classId == classId) return
+        _state.update {
+            it.copy(
+                photoState = PhotoNamesUiState(
+                    classId = classId,
+                    session = NameReviewSession.manual(null)
+                )
+            )
+        }
+    }
+
+    /** لصق أسماء متعددة الأسطر في جلسة المراجعة (يستبدل القائمة الحالية). */
+    fun applyPastedPhotoNames(text: String) {
+        val classId = _state.value.selectedClassId ?: return
+        if (text.isBlank()) return
+        val current = _state.value.photoState
+        val imageRef = current.imagePath?.let { OcrImageRef(it) }
+        _state.update {
+            it.copy(
+                photoState = current.copy(
+                    classId = classId,
+                    session = NameReviewSession.fromText(imageRef, text),
+                    error = null,
+                    report = null
+                )
+            )
+        }
+    }
+
+    fun editPhotoName(entryId: Long, text: String) =
+        updatePhotoSession { it.edit(entryId, text) }
+
+    fun removePhotoName(entryId: Long) =
+        updatePhotoSession { it.remove(entryId) }
+
+    fun addPhotoName(afterEntryId: Long? = null) =
+        updatePhotoSession { it.add("", afterEntryId) }
+
+    fun movePhotoName(entryId: Long, delta: Int) =
+        updatePhotoSession { session ->
+            val index = session.entries.indexOfFirst { it.id == entryId }
+            if (index < 0) session else session.move(entryId, index + delta)
+        }
+
+    private fun updatePhotoSession(
+        transform: (NameReviewSession) -> NameReviewSession
+    ) {
+        _state.update { state ->
+            val session = state.photoState.session ?: return@update state
+            state.copy(
+                photoState = state.photoState.copy(
+                    session = transform(session),
+                    report = null
+                )
+            )
+        }
+    }
+
+    /**
+     * حفظ الأسماء بعد تأكيد صريح في الحوار فقط: تُلحق بعد آخر طالب
+     * موجود بأرقام جلوس تسلسلية بترتيب المراجعة، ثم تُحذف صورة الكاش.
+     */
+    fun confirmPhotoNamesSave() {
+        val s = _state.value
+        val photoState = s.photoState
+        val session = photoState.session ?: return
+        val classId = s.selectedClassId ?: return
+        if (photoState.busy || photoState.classId != classId ||
+            !session.canConfirm
+        ) {
+            return
+        }
+        val names = session.namesForSaveAfterUserConfirmation()
+        val imagePath = photoState.imagePath
+        _state.update {
+            it.copy(photoState = it.photoState.copy(busy = true, error = null))
+        }
+        viewModelScope.launch {
+            runCatching { repository.addStudentsBulk(classId, names) }
+                .onSuccess { ids ->
+                    deletePhotoCache(imagePath)
+                    _state.update {
+                        it.copy(
+                            photoState = PhotoNamesUiState(
+                                report = "اتحفظ ${ids.size} اسم بالترتيب " +
+                                    "بعد آخر طالب في الفصل، واتمسحت " +
+                                    "صورة الكاش المؤقتة."
+                            )
+                        )
+                    }
+                    showMessage("اتحفظ ${ids.size} اسم من مراجعة الصورة.")
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            photoState = it.photoState.copy(
+                                busy = false,
+                                error = "حفظ الأسماء فشل: ${e.message} " +
+                                    "القائمة لسه موجودة للمراجعة."
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    /** إلغاء جلسة الصورة: حذف صورة الكاش ورمي القائمة بلا أي حفظ. */
+    fun cancelPhotoNames() {
+        deletePhotoCache(_state.value.photoState.imagePath)
+        _state.update { it.copy(photoState = PhotoNamesUiState()) }
+    }
+
+    private fun deletePhotoCache(path: String?) {
+        if (path.isNullOrBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(path).delete() }
         }
     }
 
@@ -1407,7 +2223,8 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     id = student.id,
                     name = student.name,
                     seatNumber = student.seatNumber,
-                    grades = s.allowedGradesOf(student.id)
+                    grades = s.allowedGradesOf(student.id),
+                    weekGrades = s.allowedWeekGradesOf(student.id)
                 )
             },
             updatedAtMillis = System.currentTimeMillis(),
@@ -1488,10 +2305,14 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                     val grades = database.gradeDao().getAllForStudent(student.id)
                         .filter { it.week in 1..52 }
                         .map { grade ->
+                            val weekGrade = grade.toWeekGrade()
                             BackupGrade(
                                 week = grade.week,
-                                state = grade.toGradeState(),
-                                updatedAtMillis = grade.updatedAt
+                                state = weekGrade.toGradeState(),
+                                updatedAtMillis = grade.updatedAt,
+                                components = weekGrade.components
+                                    .takeIf { !it.isEmpty },
+                                legacyTotalOnly = weekGrade.isLegacyTotalOnly
                             )
                         }
                     BackupStudent(
@@ -1595,28 +2416,37 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     backupStudent.grades.forEach { backupGrade ->
-                        val gradeEntity = when (val state = backupGrade.state) {
-                            is GradeState.Recorded -> GradeEntity(
+                        // الخانات والمجموع القديم يُستعادان كما في النسخة،
+                        // بلا توزيع مجموع على خانات تخمينًا.
+                        val components = backupGrade.components
+                        val gradeEntity = if (
+                            backupGrade.state == GradeState.Unrecorded
+                        ) {
+                            null
+                        } else {
+                            GradeEntity(
                                 studentId = studentId, week = backupGrade.week,
-                                value = state.value, isAbsent = false,
-                                updatedAt = backupGrade.updatedAtMillis
-                                    .takeIf { it > 0 } ?: now
-                            )
-                            GradeState.Absent -> GradeEntity(
-                                studentId = studentId, week = backupGrade.week,
-                                value = null, isAbsent = true,
-                                updatedAt = backupGrade.updatedAtMillis
-                                    .takeIf { it > 0 } ?: now
-                            )
-                            GradeState.Deleted -> GradeEntity(
-                                studentId = studentId, week = backupGrade.week,
-                                value = null, isAbsent = false,
+                                value = when (val state = backupGrade.state) {
+                                    is GradeState.Recorded -> state.value
+                                    else -> components?.total
+                                },
+                                isAbsent = backupGrade.state == GradeState.Absent,
                                 updatedAt = backupGrade.updatedAtMillis
                                     .takeIf { it > 0 } ?: now,
-                                deletedAt = backupGrade.updatedAtMillis
-                                    .takeIf { it > 0 } ?: now
+                                deletedAt = if (
+                                    backupGrade.state == GradeState.Deleted
+                                ) {
+                                    backupGrade.updatedAtMillis
+                                        .takeIf { it > 0 } ?: now
+                                } else {
+                                    null
+                                },
+                                assessmentScore = components?.assessment,
+                                homeworkScore = components?.homework,
+                                attendanceScore = components?.attendance,
+                                legacyTotalOnly = backupGrade.legacyTotalOnly &&
+                                    components == null
                             )
-                            GradeState.Unrecorded -> null
                         }
                         if (gradeEntity != null) {
                             database.gradeDao().upsert(gradeEntity)
@@ -1676,11 +2506,31 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
 
     /** وصف عربي لسطر سجل تعديلات. */
     private fun EditLogEntity.toUiEntry(s: UiState): EditLogEntry {
-        fun valueText(value: Double?, absent: Boolean?, deletedAt: Long?): String = when {
-            deletedAt != null -> "ممسوح"
-            absent == true -> "غائب"
-            value != null -> formatGrade(value)
-            else -> "غير مرصود"
+        fun valueText(
+            value: Double?, absent: Boolean?, deletedAt: Long?,
+            assessment: Double?, homework: Double?, attendance: Double?,
+            legacyTotalOnly: Boolean?
+        ): String {
+            if (value == null && absent == null && deletedAt == null &&
+                assessment == null && homework == null && attendance == null
+            ) {
+                return "غير مرصود"
+            }
+            val components = ComponentScores(assessment, homework, attendance)
+            val weekGrade = when {
+                absent == true -> WeekGrade.ABSENT
+                !components.isEmpty -> WeekGrade(components = components)
+                value != null -> WeekGrade(legacyTotal = value)
+                else -> WeekGrade.UNRECORDED
+            }
+            // legacyTotalOnly بلا قيمة/خانات لا يضيف معنى؛ العرض من القيم نفسها.
+            return weekGradeText(
+                if (deletedAt != null) {
+                    weekGrade.copy(isDeleted = true)
+                } else {
+                    weekGrade
+                }
+            )
         }
         val opText = when (opType) {
             EditOp.CREATE -> "تسجيل"
@@ -1700,8 +2550,15 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
                 value?.let { formatGrade(it) } ?: "المحسوب"
             "$opText: من «${overrideText(oldValue)}» إلى «${overrideText(newValue)}»"
         } else {
-            "$opText: من «${valueText(oldValue, oldIsAbsent, oldDeletedAt)}» " +
-                "إلى «${valueText(newValue, newIsAbsent, newDeletedAt)}»"
+            "$opText: من «${valueText(
+                oldValue, oldIsAbsent, oldDeletedAt,
+                oldAssessmentScore, oldHomeworkScore, oldAttendanceScore,
+                oldLegacyTotalOnly
+            )}» إلى «${valueText(
+                newValue, newIsAbsent, newDeletedAt,
+                newAssessmentScore, newHomeworkScore, newAttendanceScore,
+                newLegacyTotalOnly
+            )}»"
         } + if (undoneAt != null) " (اتتراجع عنها)" else ""
         return EditLogEntry(
             id = id,
@@ -1710,5 +2567,13 @@ class RasdViewModel(application: Application) : AndroidViewModel(application) {
             studentName = studentName,
             week = week
         )
+    }
+
+    private companion object {
+        /** حد حجم ملف الاستيراد قبل التحليل (حماية ذاكرة). */
+        const val MAX_IMPORT_BYTES: Int = 20 * 1024 * 1024
+
+        /** حد حجم صورة السجل المنسوخة للكاش. */
+        const val MAX_PHOTO_BYTES: Long = 30L * 1024 * 1024
     }
 }

@@ -31,11 +31,11 @@ android {
         applicationId = "com.rasd.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // arm64 فقط (قرار PLAN §3): أجهزة 32-bit خارج الدعم، موثق في KNOWN_LIMITS.
-        ndk { abiFilters += "arm64-v8a" }
+        // arm64 للهواتف + x86_64 لمحاكي CI واختبار الصوت؛ 32-bit خارج الدعم.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
@@ -145,6 +145,8 @@ dependencies {
 
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // OCR عربي أوفلاين للأسماء المطبوعة (بيانات ara.traineddata داخل APK).
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

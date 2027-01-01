@@ -262,6 +262,8 @@ fun DictationScreen(state: UiState, viewModel: RasdViewModel) {
                 onClick = {
                     if (state.micPermissionGranted != true) {
                         permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        viewModel.toggleRecording(purposeIsDictation = true)
                     }
                 },
                 enabled = !state.isSpeaking && !state.isTranscribing,
@@ -275,22 +277,11 @@ fun DictationScreen(state: UiState, viewModel: RasdViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 80.dp)
-                    .pointerInput(state.micPermissionGranted, state.isSpeaking) {
-                        if (state.micPermissionGranted == true && !state.isSpeaking) {
-                            detectTapGestures(
-                                onPress = {
-                                    viewModel.startRecording(purposeIsDictation = true)
-                                    tryAwaitRelease()
-                                    viewModel.stopRecordingAndTranscribe()
-                                }
-                            )
-                        }
-                    }
             ) {
                 Text(
                     when {
                         state.isSpeaking -> "الميك مقفول أثناء النطق"
-                        state.isRecording -> "بيسمع… سيب الزر"
+                        state.isRecording -> "بيسمعك… اضغط تاني لما تخلص"
                         state.micPermissionGranted != true -> "فعّل الميكروفون لأوامر صوتية"
                         else -> "اضغط واتكلم: اللي بعده / كرر / قف"
                     },

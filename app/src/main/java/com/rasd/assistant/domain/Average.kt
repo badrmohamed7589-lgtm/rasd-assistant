@@ -40,6 +40,22 @@ object AverageCalculator {
         return computeStates(states, weeks.size, divisor ?: weeks.size)
     }
 
+    /**
+     * نفس المتوسط من أسابيع بثلاث خانات: مجموع كل أسبوع (خاناته الحاضرة
+     * أو مجموعه القديم بلا خانات) يدخل كما هو، والمقام عدد الأسابيع
+     * المسموحة الحالي أو المقسوم اليدوي. الغياب صفر مرصود، والخانة
+     * الغائبة داخل أسبوع مرصود جزئيًا صفر في مجموعه.
+     */
+    fun computeWeekGrades(
+        grades: Map<Int, WeekGrade>,
+        weeks: List<Int> = AllowedWeeks.weeks,
+        divisor: Int? = null
+    ): AverageResult = compute(
+        grades.mapValues { (_, weekGrade) -> weekGrade.toGradeState() },
+        weeks,
+        divisor
+    )
+
     /** حساب من قائمة مرتبة بترتيب الأسابيع المسموحة، طولها ≤ عددها. */
     fun computeList(
         statesInAllowedWeekOrder: List<GradeState>,

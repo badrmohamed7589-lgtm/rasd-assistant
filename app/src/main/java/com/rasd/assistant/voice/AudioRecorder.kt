@@ -57,7 +57,7 @@ class AudioRecorder(
 
         @Suppress("MissingPermission") // تحققنا من الإذن أعلاه صراحة.
         val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -80,7 +80,8 @@ class AudioRecorder(
             while (recording && sampleCount < maxSamples) {
                 val toRead = minOf(chunk.size, maxSamples - sampleCount)
                 val read = recorder.read(chunk, 0, toRead)
-                if (read <= 0) break
+                if (read < 0) break
+                if (read == 0) continue
                 var sumSquares = 0.0
                 for (i in 0 until read) {
                     val value = chunk[i] / 32768f
@@ -136,7 +137,7 @@ class AudioRecorder(
 
     companion object {
         const val SAMPLE_RATE = WhisperEngine.SAMPLE_RATE
-        const val DEFAULT_MAX_DURATION_MS = 6_000 // نافذة الاستماع في PLAN.md §4.
+        const val DEFAULT_MAX_DURATION_MS = 15_000 // نافذة الاستماع في PLAN.md §4.
         private const val CHUNK_SAMPLES = 1_600 // 100ms عند 16kHz.
         private const val JOIN_TIMEOUT_MS = 1_000L
     }

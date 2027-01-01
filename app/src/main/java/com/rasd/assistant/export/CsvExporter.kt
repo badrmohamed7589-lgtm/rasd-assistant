@@ -14,8 +14,9 @@ object CsvExporter {
     private val BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
     /**
-     * كشف فصل أفقي: صف لكل طالب بترتيب الكشف، وعمود لكل أسبوع في
-     * [ClassExportData.allowedWeeks]. درجات خارج القائمة مستبعدة أعمدةً
+     * كشف فصل أفقي: صف لكل طالب بترتيب الكشف، ولكل أسبوع في
+     * [ClassExportData.allowedWeeks] أربعة أعمدة بنفس مربعات السجل
+     * (تقييم/واجب/مواظبة/مجموع). درجات خارج القائمة مستبعدة أعمدةً
      * ومتوسطًا، والمتوسط ÷المقسوم عليه الفعلي وبالتقريب المختار،
      * واليدوي منه مميز بـ«*» مع حاشية أسفل الكشف.
      */
@@ -26,7 +27,7 @@ object CsvExporter {
         data.students.forEachIndexed { index, student ->
             val result = student.averageOver(data.allowedWeeks, data.divisor)
             rows += listOf((index + 1).toString(), student.name) +
-                data.allowedWeeks.map { ExportFormat.cellSymbol(student.gradeOf(it)) } +
+                data.allowedWeeks.flatMap { ExportFormat.weekCells(student.weekGradeOf(it)) } +
                 listOf(
                     ExportFormat.sum(result.sum),
                     ExportFormat.average(
@@ -40,10 +41,13 @@ object CsvExporter {
         if (data.hasAverageOverrides) {
             rows += listOf(ExportFormat.AVERAGE_OVERRIDE_FOOTNOTE)
         }
+        if (data.hasLegacyTotals) {
+            rows += listOf(ExportFormat.LEGACY_TOTAL_FOOTNOTE)
+        }
         return toCsvBytes(rows)
     }
 
-    /** تقرير طالب عمودي: بيانات تعريفية ثم صف لكل أسبوع ثم الملخص. */
+    /** تقرير طالب عمودي: بيانات تعريفية ثم صف لكل أسبوع بخاناته ثم الملخص. */
     fun exportStudentCsv(data: ClassExportData, student: StudentExportData): ByteArray {
         val result = student.averageOver(data.allowedWeeks, data.divisor)
         val override = data.averageOverrides[student.id]
@@ -54,12 +58,13 @@ object CsvExporter {
         if (data.periodLabel.isNotBlank()) rows += listOf("الفترة", data.periodLabel)
         rows += listOf("النهاية العظمى", ExportFormat.maxScore(data.maxScore))
         rows.add(emptyList())
-        rows += listOf("الأسبوع", "الدرجة")
+        rows += ExportFormat.studentWeekHeaders()
         for (week in data.allowedWeeks) {
-            rows += listOf("أسبوع $week", ExportFormat.cellSymbol(student.gradeOf(week)))
+            rows += listOf("أسبوع $week") +
+                ExportFormat.weekCells(student.weekGradeOf(week))
         }
         rows.add(emptyList())
-        rows += listOf("المجموع", ExportFormat.sum(result.sum))
+        rows += listOf("المجموع الكلي", ExportFormat.sum(result.sum))
         rows += listOf(
             ExportFormat.averageLabel(data.allowedWeeks, data.divisor),
             ExportFormat.average(result.average, data.rounding, override)
@@ -79,7 +84,7 @@ object CsvExporter {
     /** سجل التعديلات مرتبًا كما يصل؛ الترتيب الزمني مسؤولية المستدعي. */
     fun exportEditLogCsv(logs: List<EditLogExportData>): ByteArray {
         val rows = mutableListOf(
-            listOf("الوقت", "الإجراء", "الفصل", "الطالب", "الأسبوع", "القيمة القديمة", "القيمة الجديدة", "المصدر")
+            listOf("الوقت", "الإجراء", "الفصل", "الطالب", "الأسبوع", "الخانة", "القيمة القديمة", "القيمة الجديدة", "المصدر")
         )
         for (log in logs) {
             rows += listOf(
@@ -88,6 +93,7 @@ object CsvExporter {
                 log.className,
                 log.studentName,
                 log.week?.toString() ?: "—",
+                log.component.ifBlank { "—" },
                 log.oldValue.ifBlank { "—" },
                 log.newValue.ifBlank { "—" },
                 log.source

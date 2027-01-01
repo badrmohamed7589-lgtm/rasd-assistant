@@ -60,7 +60,13 @@ class XlsxExporterTest {
         val sheet = unzip(XlsxExporter.exportClassXlsx(ExportTestFixtures.classData))
             .getValue("xl/worksheets/sheet1.xml")
         // رؤوس عربية inlineStr
-        assertTrue(sheet.contains("أسبوع 2"))
+        assertTrue(sheet.contains("أسبوع 2 تقييم (20)"))
+        assertTrue(sheet.contains("أسبوع 2 واجب (10)"))
+        assertTrue(sheet.contains("أسبوع 2 مواظبة (10)"))
+        assertTrue(sheet.contains("أسبوع 2 مجموع (40)"))
+        // خانات سارة رقمية ومجموعها التلقائي، وحاشية مجموع أحمد القديم
+        assertTrue(sheet.contains("<v>19.5</v>"))
+        assertTrue(sheet.contains("مجموع قديم قبل رصد الخانات"))
         assertTrue(sheet.contains("المتوسط (÷12)"))
         // درجة أحمد 20 ومجموعه ومتوسطه خلايا رقمية لا نصوص
         assertTrue(sheet.contains("<v>20</v>"))
@@ -128,10 +134,13 @@ class XlsxExporterTest {
         assertTrue(studentSheet.contains("تقرير طالب"))
         assertTrue(studentSheet.contains("أحمد محمد"))
         assertTrue(studentSheet.contains("النهاية العظمى"))
-        assertTrue(studentSheet.contains("<mergeCell ref=\"A1:B1\"/>"))
+        assertTrue(studentSheet.contains("<mergeCell ref=\"A1:E1\"/>"))
+        assertTrue(studentSheet.contains("تقييم (20)"))
+        assertTrue(studentSheet.contains("مجموع (40)"))
 
         val logSheet = unzip(XlsxExporter.exportEditLogXlsx(ExportTestFixtures.logs))
             .getValue("xl/worksheets/sheet1.xml")
+        assertTrue(logSheet.contains("الخانة"))
         assertTrue(logSheet.contains("القيمة القديمة"))
         assertTrue(logSheet.contains("تعديل"))
         assertTrue(logSheet.contains(">غ</t>"))

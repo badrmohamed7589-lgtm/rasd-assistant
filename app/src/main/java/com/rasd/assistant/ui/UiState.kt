@@ -4,10 +4,15 @@ import com.rasd.assistant.domain.AllowedWeeks
 import com.rasd.assistant.domain.AverageCalculator
 import com.rasd.assistant.domain.AverageResult
 import com.rasd.assistant.domain.AverageRounding
+import com.rasd.assistant.domain.ComponentScores
 import com.rasd.assistant.domain.DictationState
+import com.rasd.assistant.domain.GradeComponent
 import com.rasd.assistant.domain.GradeState
 import com.rasd.assistant.domain.ParseResult
 import com.rasd.assistant.domain.Student
+import com.rasd.assistant.domain.WeekGrade
+import com.rasd.assistant.importer.ImportPreview
+import com.rasd.assistant.ocr.NameReviewSession
 
 /**
  * أنواع حالة الواجهة الخاصة بها؛ RasdViewModel يحوّل كيانات Room إليها.
@@ -60,7 +65,7 @@ data class GradeEntry(
     val studentId: String,
     val studentName: String,
     val week: Int,
-    val state: GradeState
+    val weekGrade: WeekGrade
 )
 
 /** وضع شاشة الأمر الصوتي حسب الزر الذي فُتحت منه في الرئيسية. */
@@ -77,21 +82,93 @@ sealed class Screen {
     object EditLog : Screen()
     object Settings : Screen()
     object Export : Screen()
+    /** استيراد أسماء ودرجات من CSV/XLSX بمعاينة وتأكيد صريح. */
+    object Import : Screen()
+    /** أسماء من صورة سجل (OCR مطبوع) بمراجعة وتأكيد صريح. */
+    object PhotoNames : Screen()
+}
+
+/**
+ * كتابة واحدة على أسبوع طالب، كما سينفذها RasdViewModel.confirmPending
+ * عبر Repository بعد التأكيد الصريح فقط:
+ * - [Components]: خانات مذكورة تُدمج فوق الحالية (غير المذكور يبقى).
+ * - [Component]: خانة بعينها؛ value = null مسح تلك الخانة فقط.
+ * - [Total]: مجموع الأسبوع كله بلا خانات (يستبدل الخانات إن وُجدت).
+ * - [Absence]: غياب الأسبوع كله. [DeleteWeek]: مسح الأسبوع ناعمًا للسلة.
+ */
+sealed class PendingWrite {
+    data class Components(val components: ComponentScores) : PendingWrite()
+    data class Component(
+        val component: GradeComponent,
+        val value: Double?
+    ) : PendingWrite()
+    data class Total(val value: Double) : PendingWrite()
+    object Absence : PendingWrite()
+    object DeleteWeek : PendingWrite()
+
+    val isDelete: Boolean
+        get() = this is DeleteWeek || (this is Component && value == null)
 }
 
 /**
  * عملية كتابة تنتظر تأكيدًا صريحًا (أيوه/لأ) قبل أي حفظ/تعديل/مسح.
- * لا تُنفَّذ أبدًا قبل confirmPending().
+ * لا تُنفَّذ أبدًا قبل confirmPending(). [resulting] معاينة الأسبوع
+ * بعد التنفيذ (بدمج الخانات فوق [previous] كما يفعل المستودع) ليعرض
+ * التأكيد الخانات والمجموع قبل الحفظ.
  */
 data class PendingAction(
     val studentId: String,
     val studentName: String,
     val week: Int,
-    val newState: GradeState,
-    val previousState: GradeState,
-    /** وصف عربي يُعرض ويُنطق للتأكيد. */
-    val description: String,
-    val isDelete: Boolean = false
+    val write: PendingWrite,
+    val previous: WeekGrade,
+    val resulting: WeekGrade,
+    /** وصف عربي يُعرض ويُنطق للتأكيد، بالخانات والمجموع. */
+    val description: String
+) {
+    val isDelete: Boolean get() = write.isDelete
+}
+
+/** تقرير نتيجة حفظ استيراد ملف، بعد تأكيد المستخدم الصريح فقط. */
+data class ImportSaveReport(
+    val newStudents: Int = 0,
+    val matchedStudents: Int = 0,
+    /** أسابيع درجات حُفظت فعلًا (خانات أو مجموع أو غياب). */
+    val gradeWeeksSaved: Int = 0,
+    /** أسطر/أسابيع تُخطيت مع سببها (غامض، خطأ، أسبوع غير مسموح...). */
+    val skipped: List<String> = emptyList(),
+    /** ملاحظات لا تمنع الحفظ (مجموع مكتوب أُهمل لصالح الخانات...). */
+    val notes: List<String> = emptyList()
+)
+
+/**
+ * حالة شاشة استيراد CSV/XLSX: معاينة فقط حتى التأكيد الصريح.
+ * [classId] الفصل الذي عُويّن الملف ضده؛ تغيير الفصل يلغي المعاينة.
+ */
+data class ImportUiState(
+    val classId: Long? = null,
+    val fileName: String? = null,
+    val preview: ImportPreview? = null,
+    /** أسبوع البداية للأعمدة بلا رقم أسبوع (يُعاد التحليل عند تغييره). */
+    val defaultWeek: Int? = null,
+    val sheetName: String? = null,
+    val busy: Boolean = false,
+    val error: String? = null,
+    val report: ImportSaveReport? = null
+)
+
+/**
+ * حالة شاشة أسماء الصورة: جلسة مراجعة فقط، بلا أي حفظ تلقائي.
+ * [imagePath] نسخة الكاش المؤقتة؛ تُحذف بعد الحفظ أو الإلغاء.
+ */
+data class PhotoNamesUiState(
+    val classId: Long? = null,
+    val imagePath: String? = null,
+    val session: NameReviewSession? = null,
+    val busy: Boolean = false,
+    /** فشل OCR أو تنبيه: المسار اليدوي/اللصق مفتوح دائمًا بعده. */
+    val error: String? = null,
+    val report: String? = null
 )
 
 /** رسالة نتيجة أمر: نص عربي + خطوة تالية مقترحة. */
@@ -111,8 +188,8 @@ data class UiState(
     val students: List<Student> = emptyList(),
     /** طلاب محذوفون من الكشف النشط (معطّلون بدرجاتهم، قابلون للاسترجاع). */
     val inactiveStudents: List<Student> = emptyList(),
-    /** studentId ← (week ← حالة الدرجة) للفصل المختار. */
-    val grades: Map<String, Map<Int, GradeState>> = emptyMap(),
+    /** studentId ← (week ← أسبوع بثلاث خانات) للفصل المختار. */
+    val weekGrades: Map<String, Map<Int, WeekGrade>> = emptyMap(),
     val settings: AppSettings = AppSettings(),
     /**
      * الأسابيع المسموح الرصد فيها، قابلة للتعديل من الإعدادات.
@@ -148,6 +225,8 @@ data class UiState(
     val isTranscribing: Boolean = false,
     val voiceEngineReady: Boolean = false,
     val voiceEngineError: String? = null,
+    val micLevel: Float = 0f,
+    val voiceDiagnostics: String = "",
     val lastCommandText: String = "",
     val lastParseResult: ParseResult? = null,
     val feedback: CommandFeedback? = null,
@@ -159,6 +238,10 @@ data class UiState(
     val ttsArabicAvailable: Boolean? = null, // null = لم يُفحص بعد
     val isSpeaking: Boolean = false,
 
+    // استيراد ملف وأسماء صورة (معاينة/مراجعة، بلا حفظ تلقائي)
+    val importState: ImportUiState = ImportUiState(),
+    val photoState: PhotoNamesUiState = PhotoNamesUiState(),
+
     // عام
     val message: String? = null,
     val busy: Boolean = false
@@ -167,12 +250,23 @@ data class UiState(
     val currentWeek: Int get() = selectedClass?.currentWeek ?: settings.currentWeek
     val maxScore: Double get() = selectedClass?.maxScore ?: settings.maxScore
 
-    fun gradeOf(studentId: String, week: Int): GradeState =
-        grades[studentId]?.get(week) ?: GradeState.Unrecorded
+    /** أسبوع طالب كاملًا بثلاث خاناته (بلا صف = غير مرصود). */
+    fun weekGradeOf(studentId: String, week: Int): WeekGrade =
+        weekGrades[studentId]?.get(week) ?: WeekGrade.UNRECORDED
 
-    /** درجات طالب في الأسابيع المسموحة بس (المحذوف من القائمة مستبعد). */
+    /** حالة الأسبوع بالمجموع فقط، للعروض المختصرة. */
+    fun gradeOf(studentId: String, week: Int): GradeState =
+        weekGradeOf(studentId, week).toGradeState()
+
+    /** أسابيع طالب بخاناتها في الأسابيع المسموحة بس (المحذوف مستبعد). */
+    fun allowedWeekGradesOf(studentId: String): Map<Int, WeekGrade> =
+        (weekGrades[studentId] ?: emptyMap()).filterKeys { it in allowedWeeks }
+
+    /** درجات طالب بالمجموع في الأسابيع المسموحة بس (للتصدير المتوافق). */
     fun allowedGradesOf(studentId: String): Map<Int, GradeState> =
-        (grades[studentId] ?: emptyMap()).filterKeys { it in allowedWeeks }
+        allowedWeekGradesOf(studentId).mapValues { (_, weekGrade) ->
+            weekGrade.toGradeState()
+        }
 
     /** المقسوم عليه الفعلي للمتوسط: اليدوي إن ضُبط، وإلا عدد الأسابيع المسموحة. */
     val effectiveDivisor: Int
@@ -180,7 +274,9 @@ data class UiState(
 
     /** المتوسط المحسوب من الدرجات بالمقسوم الفعلي (بلا override يدوي). */
     fun computedAverageOf(studentId: String): AverageResult =
-        AverageCalculator.compute(allowedGradesOf(studentId), allowedWeeks, effectiveDivisor)
+        AverageCalculator.computeWeekGrades(
+            allowedWeekGradesOf(studentId), allowedWeeks, effectiveDivisor
+        )
 
     /** المتوسط المعدّل يدويًا لطالب، أو null إن كان على المحسوب. */
     fun averageOverrideOf(studentId: String): Double? = averageOverrides[studentId]
@@ -193,9 +289,8 @@ data class UiState(
         averageOverrideOf(studentId) ?: computedAverageOf(studentId).average
 
     /** عدد الدرجات النشطة (مرصود/غياب) في أسبوع، لتنبيه الحذف. */
-    fun weekGradeCount(week: Int): Int = grades.values.count { byWeek ->
-        val state = byWeek[week]
-        state is GradeState.Recorded || state is GradeState.Absent
+    fun weekGradeCount(week: Int): Int = weekGrades.values.count { byWeek ->
+        byWeek[week]?.isObserved == true
     }
 }
 

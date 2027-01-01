@@ -1,6 +1,8 @@
 package com.rasd.assistant.export
 
+import com.rasd.assistant.domain.GradeComponent
 import com.rasd.assistant.domain.GradeState
+import com.rasd.assistant.domain.WeekGrade
 import com.rasd.assistant.domain.roundedAverage
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
@@ -15,8 +17,9 @@ import java.util.zip.ZipOutputStream
 object XlsxExporter {
 
     /**
-     * كشف فصل أفقي في ورقة واحدة باسم الفصل: عمود لكل أسبوع في
-     * [ClassExportData.allowedWeeks]، ودرجات خارجها مستبعدة، ومتوسط
+     * كشف فصل أفقي في ورقة واحدة باسم الفصل: لكل أسبوع في
+     * [ClassExportData.allowedWeeks] أربعة أعمدة بنفس مربعات السجل
+     * (تقييم/واجب/مواظبة/مجموع)، ودرجات خارجها مستبعدة، ومتوسط
      * ÷المقسوم عليه الفعلي مقربًا للعرض، واليدوي منه نص مميز بـ«*».
      */
     fun exportClassXlsx(data: ClassExportData): ByteArray =
@@ -48,7 +51,7 @@ object XlsxExporter {
             rows += listOf(
                 Cell.Number((index + 1).toDouble(), Style.CENTER),
                 Cell.Text(student.name, Style.RIGHT)
-            ) + data.allowedWeeks.map { gradeCell(student.gradeOf(it)) } + listOf(
+            ) + data.allowedWeeks.flatMap { weekCells(student.weekGradeOf(it)) } + listOf(
                 Cell.Number(result.sum, Style.GRADE_NUMBER),
                 averageCell(data, student.id, result.average),
                 result.observedAverage?.let {
@@ -62,13 +65,19 @@ object XlsxExporter {
                 Cell.Text(ExportFormat.AVERAGE_OVERRIDE_FOOTNOTE, Style.LABEL)
             )
         }
+        if (data.hasLegacyTotals) {
+            rows += listOf(
+                Cell.Text(ExportFormat.LEGACY_TOTAL_FOOTNOTE, Style.LABEL)
+            )
+        }
         val printHeader = listOf(data.schoolName, data.className, data.periodLabel)
             .filter { it.isNotBlank() }.joinToString(" — ")
         return Sheet(
             name = data.className.ifBlank { "كشف الفصل" },
             rows = rows,
-            columnWidths = listOf(6.0, 32.0) + List(data.allowedWeeks.size) { 10.0 } +
-                listOf(11.0, 13.0, 15.0, 11.0),
+            columnWidths = listOf(6.0, 32.0) +
+                data.allowedWeeks.flatMap { listOf(11.0, 9.0, 11.0, 10.0) } +
+                listOf(12.0, 13.0, 15.0, 11.0),
             printHeader = printHeader
         )
     }
@@ -90,12 +99,14 @@ object XlsxExporter {
             Cell.Number(data.maxScore, Style.GRADE_NUMBER)
         )
         rows.add(emptyList())
-        rows += listOf(Cell.Text("الأسبوع", Style.HEADER), Cell.Text("الدرجة", Style.HEADER))
+        rows += ExportFormat.studentWeekHeaders()
+            .map { Cell.Text(it, Style.HEADER) }
         for (week in data.allowedWeeks) {
-            rows += listOf(Cell.Text("أسبوع $week", Style.CENTER), gradeCell(student.gradeOf(week)))
+            rows += listOf(Cell.Text("أسبوع $week", Style.CENTER)) +
+                weekCells(student.weekGradeOf(week))
         }
         rows.add(emptyList())
-        rows += listOf(Cell.Text("المجموع", Style.LABEL), Cell.Number(result.sum, Style.GRADE_NUMBER))
+        rows += listOf(Cell.Text("المجموع الكلي", Style.LABEL), Cell.Number(result.sum, Style.GRADE_NUMBER))
         rows += listOf(
             Cell.Text(
                 ExportFormat.averageLabel(data.allowedWeeks, data.divisor),
@@ -125,15 +136,15 @@ object XlsxExporter {
         return Sheet(
             name = student.name.ifBlank { "تقرير طالب" },
             rows = rows,
-            columnWidths = listOf(22.0, 28.0),
-            merges = listOf("A1:B1"),
+            columnWidths = listOf(22.0, 16.0, 14.0, 16.0, 14.0),
+            merges = listOf("A1:E1"),
             landscape = false
         )
     }
 
     private fun editLogSheet(logs: List<EditLogExportData>): Sheet {
         val rows = mutableListOf<List<Cell>>()
-        rows += listOf("الوقت", "الإجراء", "الفصل", "الطالب", "الأسبوع", "القيمة القديمة", "القيمة الجديدة", "المصدر")
+        rows += listOf("الوقت", "الإجراء", "الفصل", "الطالب", "الأسبوع", "الخانة", "القيمة القديمة", "القيمة الجديدة", "المصدر")
             .map { Cell.Text(it, Style.HEADER) }
         for (log in logs) {
             rows += listOf(
@@ -143,6 +154,7 @@ object XlsxExporter {
                 Cell.Text(log.studentName, Style.RIGHT),
                 log.week?.let { Cell.Number(it.toDouble(), Style.CENTER) }
                     ?: Cell.Text("—", Style.CENTER),
+                Cell.Text(log.component.ifBlank { "—" }, Style.CENTER),
                 Cell.Text(log.oldValue.ifBlank { "—" }, Style.CENTER),
                 Cell.Text(log.newValue.ifBlank { "—" }, Style.CENTER),
                 Cell.Text(log.source, Style.CENTER)
@@ -151,7 +163,7 @@ object XlsxExporter {
         return Sheet(
             name = "سجل التعديلات",
             rows = rows,
-            columnWidths = listOf(18.0, 16.0, 16.0, 30.0, 10.0, 14.0, 14.0, 12.0)
+            columnWidths = listOf(18.0, 16.0, 16.0, 30.0, 10.0, 12.0, 14.0, 14.0, 12.0)
         )
     }
 
@@ -183,6 +195,19 @@ object XlsxExporter {
         is GradeState.Recorded -> Cell.Number(state.value, Style.GRADE_NUMBER)
         else -> Cell.Text(state.displaySymbol, Style.CENTER)
     }
+
+    /**
+     * خلايا أسبوع الأربع: تقييم، واجب، مواظبة، مجموع.
+     * الحاضر خلية رقمية، والغائب/غير المرصود/خانة المجموع القديم
+     * رمز نصي «غ»/«—» كما في CSV تمامًا.
+     */
+    private fun weekCells(weekGrade: WeekGrade): List<Cell> =
+        GradeComponent.entries.map { component ->
+            val value = if (weekGrade.isDeleted || weekGrade.isAbsent) null
+            else weekGrade.components[component]
+            value?.let { Cell.Number(it, Style.GRADE_NUMBER) }
+                ?: Cell.Text(weekGrade.componentSymbol(component), Style.CENTER)
+        } + gradeCell(weekGrade.toGradeState())
 
     // ---- نموذج ورقة داخلي ----
 

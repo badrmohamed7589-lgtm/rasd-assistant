@@ -83,6 +83,8 @@ fun RasdApp(viewModel: RasdViewModel) {
         Screen.EditLog -> "سجل التعديلات"
         Screen.Settings -> "الإعدادات"
         Screen.Export -> "تصدير وتقارير"
+        Screen.Import -> "استيراد من ملف"
+        Screen.PhotoNames -> "أسماء من صورة سجل"
     }
 
     Scaffold(
@@ -118,6 +120,8 @@ fun RasdApp(viewModel: RasdViewModel) {
                     Screen.EditLog -> EditLogScreen(state, viewModel)
                     Screen.Settings -> SettingsScreen(state, viewModel)
                     Screen.Export -> ExportScreen(state, viewModel)
+                    Screen.Import -> ImportScreen(state, viewModel)
+                    Screen.PhotoNames -> PhotoNamesScreen(state, viewModel)
                 }
             }
         }

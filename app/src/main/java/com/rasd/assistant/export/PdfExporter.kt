@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
-import com.rasd.assistant.domain.GradeState
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,17 +31,18 @@ object PdfExporter {
     private const val HEADER_ROW_HEIGHT = 32f
 
     /**
-     * كشف فصل أفقي A4: رأس مدرسة/فصل/فترة، جدول بعمود لكل أسبوع في
-     * [ClassExportData.allowedWeeks]، ترقيم صفحات. درجات خارج القائمة
-     * مستبعدة، والمتوسط ÷المقسوم عليه الفعلي مقربًا للعرض، واليدوي
-     * منه مميز بـ«*» مع حاشية أسفل كل صفحة فيها متوسط يدوي بالكشف.
+     * كشف فصل أفقي A4: رأس مدرسة/فصل/فترة ووسيلة إيضاح الخانات، جدول
+     * لكل أسبوع فيه أربعة مربعات بنفس سجل الرصد (تقييم/واجب/مواظبة/
+     * مجموع، مختصرة ت/و/م/مج في الرأس)، ترقيم صفحات. درجات خارج
+     * [ClassExportData.allowedWeeks] مستبعدة، والمتوسط ÷المقسوم عليه
+     * الفعلي مقربًا للعرض، واليدوي منه مميز بـ«*» مع حاشية، والمجموع
+     * القديم بلا خانات شرطات في خاناته وقيمته في مربع المجموع مع حاشية.
      *
      * عروض الأعمدة تتكيف مع عدد الأسابيع N حتى لا يفيض الجدول عن A4:
-     * الثوابت م=26 والمجاميع=196، ومساحة الأسابيع الأصلية 408
-     * (12×34 عند الافتراضي). عند N≤12 يبقى عمود الأسبوع 34 ويأخذ عمود
-     * الاسم الفائض؛ عند N>12 يصغر عمود الأسبوع إلى 408÷N (20 أسبوعًا
-     * ← 20.4pt، 52 ← ~7.8pt) فتُلفّ الرؤوس وتُبتر عند الحاجة بدل الفيض.
-     * عند أعداد قصوى تصبح الأعمدة ضيقة جدًا عمليًا، لكن التخطيط لا ينكسر.
+     * م=22 والمجاميع=186 والاسم 110 على الأقل، ومساحة الأسابيع الباقية
+     * (452 عند A4) تُقسم على N ثم كل أسبوع على مربعاته الأربعة
+     * (12 أسبوعًا ← ~37.7pt للأسبوع و~9.4pt للمربع، بخط يصغر ليناسب).
+     * عند N كبير تصغر المربعات والخط بدل الفيض؛ التخطيط لا ينكسر.
      */
     fun exportClassPdf(
         data: ClassExportData,
@@ -52,22 +52,25 @@ object PdfExporter {
         val pageHeight = A4_SHORT
         val contentWidth = pageWidth - 2 * MARGIN
         val weekCount = data.allowedWeeks.size
-        val summaryWidths = floatArrayOf(44f, 52f, 56f, 44f)
-        val weekArea = contentWidth - 26f - summaryWidths.sum() - 140f // 408 عند A4
-        val weekWidth = minOf(34f, weekArea / weekCount)
-        val nameWidth = contentWidth - 26f - summaryWidths.sum() - weekWidth * weekCount
-        // عروض الأعمدة بالترتيب المنطقي، ومجموعها = عرض المحتوى دائمًا
-        val columnWidths = floatArrayOf(26f, nameWidth) +
-            FloatArray(weekCount) { weekWidth } +
+        val summaryWidths = floatArrayOf(42f, 50f, 54f, 40f)
+        val weekArea = contentWidth - 22f - summaryWidths.sum() - 110f // 452 عند A4
+        val weekWidth = minOf(44f, weekArea / weekCount)
+        val nameWidth = contentWidth - 22f - summaryWidths.sum() - weekWidth * weekCount
+        // مربعات الأسبوع: التقييم والمجموع أعرض قليلًا لقيمهما الأكبر
+        val subWidths = floatArrayOf(0.27f, 0.23f, 0.23f, 0.27f)
+            .map { it * weekWidth }.toFloatArray()
+        // عروض أعمدة صف البيانات بالترتيب المنطقي، ومجموعها = عرض المحتوى
+        val columnWidths = floatArrayOf(22f, nameWidth) +
+            FloatArray(weekCount * 4) { subWidths[it % 4] } +
             summaryWidths
         check(abs(columnWidths.sum() - contentWidth) < 0.5f) {
             "مجموع عروض الأعمدة لا يساوي عرض الصفحة"
         }
-
-        val headerBlockHeight = 64f
+        val headerRowHeight = 18f
+        val headerBlockHeight = 80f
         val tableTop = MARGIN + headerBlockHeight
         val footerHeight = 28f
-        val rowsPerPage = ((pageHeight - tableTop - HEADER_ROW_HEIGHT - footerHeight - MARGIN)
+        val rowsPerPage = ((pageHeight - tableTop - headerRowHeight * 2 - footerHeight - MARGIN)
             / ROW_HEIGHT).toInt().coerceAtLeast(1)
         val pageCount = maxOf(1, (data.students.size + rowsPerPage - 1) / rowsPerPage)
 
@@ -80,9 +83,30 @@ object PdfExporter {
                 val canvas = page.canvas
                 drawClassHeader(canvas, data, pageWidth)
                 var y = tableTop
-                drawRow(canvas, ExportFormat.classHeaders(data.allowedWeeks, data.divisor),
-                    columnWidths, y, HEADER_ROW_HEIGHT, isHeader = true)
-                y += HEADER_ROW_HEIGHT
+                // صف رأس أول: الأسبوع ممتدًا فوق مربعاته الأربعة
+                drawRow(
+                    canvas,
+                    listOf("م", "الاسم") +
+                        data.allowedWeeks.map { "أسبوع $it" } +
+                        listOf(
+                            "المجموع الكلي",
+                            ExportFormat.averageLabel(data.allowedWeeks, data.divisor),
+                            "المتوسط المرصود", "عدد الغياب"
+                        ),
+                    floatArrayOf(22f, nameWidth) +
+                        FloatArray(weekCount) { weekWidth } + summaryWidths,
+                    y, headerRowHeight, isHeader = true
+                )
+                y += headerRowHeight
+                // صف رأس ثانٍ: مختصرات الخانات تحت كل أسبوع
+                drawRow(
+                    canvas,
+                    listOf("", "") +
+                        data.allowedWeeks.flatMap { listOf("ت", "و", "م", "مج") } +
+                        listOf("", "", "", ""),
+                    columnWidths, y, headerRowHeight, isHeader = true
+                )
+                y += headerRowHeight
                 val from = pageIndex * rowsPerPage
                 val to = minOf(from + rowsPerPage, data.students.size)
                 if (data.students.isEmpty()) {
@@ -93,7 +117,9 @@ object PdfExporter {
                     val student = data.students[i]
                     val result = student.averageOver(data.allowedWeeks, data.divisor)
                     val cells = listOf((i + 1).toString(), student.name) +
-                        data.allowedWeeks.map { ExportFormat.cellSymbol(student.gradeOf(it)) } +
+                        data.allowedWeeks.flatMap {
+                            ExportFormat.weekCells(student.weekGradeOf(it))
+                        } +
                         listOf(
                             ExportFormat.sum(result.sum),
                             ExportFormat.average(
@@ -106,15 +132,24 @@ object PdfExporter {
                     drawRow(canvas, cells, columnWidths, y, ROW_HEIGHT,
                         isHeader = false, shaded = (i - from) % 2 == 1,
                         absentColumns = data.allowedWeeks.indices
-                            .filter { student.gradeOf(data.allowedWeeks[it]) is GradeState.Absent }
-                            .map { it + 2 }.toSet())
+                            .filter { student.weekGradeOf(data.allowedWeeks[it]).isAbsent }
+                            .flatMap { idx -> (0..3).map { 2 + idx * 4 + it } }.toSet())
                     y += ROW_HEIGHT
                 }
+                // حاشيتا المتوسط اليدوي والمجموع القديم فوق التذييل
+                var footnoteY = pageHeight - MARGIN - 10f
+                if (data.hasLegacyTotals) {
+                    drawRightAlignedText(
+                        canvas, ExportFormat.LEGACY_TOTAL_FOOTNOTE,
+                        pageWidth - MARGIN, footnoteY,
+                        textPaint(8.5f).apply { color = Color.DKGRAY }
+                    )
+                    footnoteY -= 13f
+                }
                 if (data.hasAverageOverrides) {
-                    // حاشية فوق التذييل، تحت آخر صف ممكن في الصفحة
                     drawRightAlignedText(
                         canvas, ExportFormat.AVERAGE_OVERRIDE_FOOTNOTE,
-                        pageWidth - MARGIN, pageHeight - MARGIN - 10f,
+                        pageWidth - MARGIN, footnoteY,
                         textPaint(8.5f).apply { color = Color.DKGRAY }
                     )
                 }
@@ -161,11 +196,11 @@ object PdfExporter {
                 y += 22f
             }
             y += 10f
-            // جدول الأسبوع/الدرجة في المنتصف، عمود الأسبوع يمينًا (RTL)
-            val tableWidth = 320f
+            // جدول الأسبوع وخاناته الأربع في المنتصف، عمود الأسبوع يمينًا (RTL)
+            val tableWidth = 470f
             val tableRight = (pageWidth + tableWidth) / 2f
-            val widths = floatArrayOf(170f, 150f)
-            drawRow(canvas, listOf("الأسبوع", "الدرجة"), widths, y, HEADER_ROW_HEIGHT,
+            val widths = floatArrayOf(110f, 95f, 85f, 95f, 85f)
+            drawRow(canvas, ExportFormat.studentWeekHeaders(), widths, y, HEADER_ROW_HEIGHT,
                 isHeader = true, rightEdge = tableRight)
             y += HEADER_ROW_HEIGHT
             // ارتفاع صف الأسبوع يتكيف مع عدد الأسابيع حتى يبقى التقرير
@@ -178,19 +213,20 @@ object PdfExporter {
                 (availableForWeeks / data.allowedWeeks.size).coerceAtLeast(9f)
             )
             for ((index, week) in data.allowedWeeks.withIndex()) {
-                val state = student.gradeOf(week)
+                val weekGrade = student.weekGradeOf(week)
                 drawRow(
                     canvas,
-                    listOf("أسبوع $week", ExportFormat.cellSymbol(state)),
+                    listOf("أسبوع $week") + ExportFormat.weekCells(weekGrade),
                     widths, y, weekRowHeight,
                     isHeader = false, shaded = index % 2 == 1, rightEdge = tableRight,
-                    absentColumns = if (state is GradeState.Absent) setOf(1) else emptySet()
+                    absentColumns = if (weekGrade.isAbsent) setOf(1, 2, 3, 4)
+                    else emptySet()
                 )
                 y += weekRowHeight
             }
             y += 16f
             val summary = mutableListOf(
-                "المجموع: ${ExportFormat.sum(result.sum)}",
+                "المجموع الكلي: ${ExportFormat.sum(result.sum)}",
                 "${ExportFormat.averageLabel(data.allowedWeeks, data.divisor)}: " +
                     ExportFormat.average(result.average, data.rounding, override)
             )
@@ -225,6 +261,13 @@ object PdfExporter {
         if (data.periodLabel.isNotBlank()) parts += data.periodLabel
         parts += "النهاية العظمى: ${ExportFormat.maxScore(data.maxScore)}"
         drawCenteredText(canvas, parts.joinToString("  •  "), pageWidth / 2f, y, textPaint(11f))
+        y += 18f
+        drawCenteredText(
+            canvas,
+            "لكل أسبوع: ت = تقييم أسبوعي (20)  •  و = كراس واجب (10)  •  " +
+                "م = مواظبة وسلوك (10)  •  مج = مجموع (40)",
+            pageWidth / 2f, y, textPaint(9.5f).apply { color = Color.DKGRAY }
+        )
         y += 12f
         val linePaint = Paint().apply { color = Color.DKGRAY; strokeWidth = 1f }
         canvas.drawLine(MARGIN, y, pageWidth - MARGIN, y, linePaint)
@@ -283,8 +326,17 @@ object PdfExporter {
                 cells[i] == "—" -> textPaint(10f).apply { color = Color.GRAY }
                 else -> textPaint(10f)
             }
+            // مربعات الخانات ضيقة: الخط يصغر حتى تناسب القيمة خليتها
+            // بدل بترها (19.5 في مربع ~9pt)، بحد أدنى مقروء.
+            if (!isHeader && width < 30f) {
+                while (paint.textSize > 4.5f &&
+                    paint.measureText(cells[i]) > width - 2f
+                ) {
+                    paint.textSize -= 0.5f
+                }
+            }
             // الاسم يُحاذى يمينًا داخل خليته، وكل ما عداه في المنتصف
-            val isNameColumn = !isHeader && cells.size > 2 && i == 1
+            val isNameColumn = !isHeader && cells.size > 6 && i == 1
             if (isNameColumn) {
                 drawRightAlignedText(canvas, cells[i], right - 6f,
                     baselineFor(top, height, paint), paint, maxWidth = width - 12f)

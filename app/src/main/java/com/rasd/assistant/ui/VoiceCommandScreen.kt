@@ -3,7 +3,6 @@ package com.rasd.assistant.ui
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.rasd.assistant.domain.ParseResult
@@ -57,8 +55,9 @@ fun VoiceCommandScreen(
     }
     val examples = when (mode) {
         VoiceMode.RECORD ->
-            "مثال: «سجل أحمد الأسبوع ٥ تمنتاشر» أو «أحمد غايب الأسبوع ٥» " +
-                "أو «عدل درجة أحمد الأسبوع ٥ خليها عشرين» أو «امسح درجة أحمد الأسبوع ٥»"
+            "مثال: «سجل أحمد الأسبوع ٥ تقييم خمستاشر واجب عشرة مواظبة عشرة» " +
+                "أو «سجل أحمد الأسبوع ٥ تمنتاشر» أو «أحمد غايب الأسبوع ٥» " +
+                "أو «عدل واجب أحمد الأسبوع ٥ خليها تمانية» أو «امسح واجب أحمد الأسبوع ٥»"
         VoiceMode.RETRIEVE -> "مثال: «هات درجة أحمد الأسبوع ٥» أو «درجة أحمد كام؟»"
         VoiceMode.AVERAGE -> "مثال: «متوسط أحمد كام؟»"
         VoiceMode.GENERAL ->
@@ -88,16 +87,18 @@ fun VoiceCommandScreen(
 
         // زر المايك الكبير push-to-talk
         val micLabel = when {
-            state.isRecording -> "بيسمع… سيب الزر لما تخلص"
+            state.isRecording -> "بيسمعك دلوقتي… اضغط تاني لما تخلص"
             state.isTranscribing -> "بيحوّل الصوت لنص…"
             state.micPermissionGranted != true -> "اضغط لتفعيل الميكروفون"
             state.pendingAction != null -> "اضغط واتكلم: أيوه أو لأ"
-            else -> "اضغط واتكلم (سيب لما تخلص)"
+            else -> "اضغط واتكلم"
         }
         Button(
             onClick = {
                 if (state.micPermissionGranted != true) {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    viewModel.toggleRecording()
                 }
             },
             enabled = !state.isTranscribing,
@@ -111,22 +112,29 @@ fun VoiceCommandScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 110.dp)
-                .pointerInput(state.micPermissionGranted, state.isTranscribing) {
-                    if (state.micPermissionGranted == true && !state.isTranscribing) {
-                        detectTapGestures(
-                            onPress = {
-                                viewModel.startRecording()
-                                tryAwaitRelease()
-                                viewModel.stopRecordingAndTranscribe()
-                            }
-                        )
-                    }
-                }
         ) {
             Text(
                 micLabel,
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center
+            )
+        }
+        if (state.isRecording) {
+            Text(
+                "مستوى صوتك: ${(state.micLevel * 100).toInt()}٪ — لو صفر وانت بتتكلم، قرّب من المايك",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { state.micLevel.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (!state.voiceEngineReady && state.micPermissionGranted == true &&
+            !state.isTranscribing
+        ) {
+            Text(
+                "موديل الصوت بيتحمل أول مرة، ممكن ياخد ثواني. تقدر تتكلم وهنستنى تحميله.",
+                style = MaterialTheme.typography.bodyMedium
             )
         }
         if (state.micPermissionGranted == false) {
@@ -229,7 +237,14 @@ fun VoiceCommandScreen(
                 OutlinedTextField(
                     value = gradeAnswer,
                     onValueChange = { gradeAnswer = it },
-                    label = { Text("الدرجة أو: غايب") },
+                    label = {
+                        Text(
+                            result.component?.let { component ->
+                                "درجة ${component.arabicName} " +
+                                    "(من ${component.maxScore.toInt()})"
+                            } ?: "الدرجة أو: غايب"
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -237,7 +252,11 @@ fun VoiceCommandScreen(
                     viewModel.resolveNeedGrade(gradeAnswer)
                     gradeAnswer = ""
                 }
-                BigOutlinedButton("غايب") { viewModel.resolveNeedGrade("غايب") }
+                if (result.component == null) {
+                    BigOutlinedButton("غايب") {
+                        viewModel.resolveNeedGrade("غايب")
+                    }
+                }
             }
             is ParseResult.NotFound -> {
                 BigOutlinedButton("افتح قائمة الطلاب للإضافة/المراجعة") {
@@ -248,5 +267,15 @@ fun VoiceCommandScreen(
         }
 
         BigOutlinedButton("تراجع عن آخر عملية") { viewModel.undoLast() }
-    }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("سجل تشخيص الصوت", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    state.voiceDiagnostics.ifBlank { "لا أحداث بعد" },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+}
 }

@@ -35,7 +35,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rasd.assistant.domain.AverageRounding
+import com.rasd.assistant.domain.ComponentScores
+import com.rasd.assistant.domain.GradeComponent
 import com.rasd.assistant.domain.GradeState
+import com.rasd.assistant.domain.WeekGrade
 import com.rasd.assistant.domain.Student
 import com.rasd.assistant.domain.formatGrade
 import com.rasd.assistant.domain.roundedAverage
@@ -197,6 +200,36 @@ fun gradeStateText(state: GradeState): String = when (state) {
     GradeState.Absent -> "غائب (غ)"
     GradeState.Unrecorded -> "غير مرصود (—)"
     GradeState.Deleted -> "ممسوح (—)"
+}
+
+/** خانة واحدة بصورتها الكاملة: «تقييم أسبوعي 15 من 20» أو «كراس واجب — من 10». */
+fun componentText(component: GradeComponent, value: Double?): String =
+    "${component.arabicName} ${value?.let { formatGrade(it) } ?: "—"} " +
+        "من ${formatGrade(component.maxScore)}"
+
+/** الخانات الثلاث ومجموعها: «تقييم 15/20 • واجب 10/10 • مواظبة —/10 = مجموع 25/40». */
+fun componentsText(components: ComponentScores): String =
+    GradeComponent.entries.joinToString(" • ") { component ->
+        "${component.shortName} " +
+            "${components[component]?.let { formatGrade(it) } ?: "—"}/" +
+            formatGrade(component.maxScore)
+    } + " = مجموع ${formatGrade(components.total)}/" +
+        formatGrade(GradeComponent.TOTAL_MAX_SCORE)
+
+/**
+ * وصف أسبوع كامل بخاناته ومجموعه للتأكيد والاسترجاع والسلة والسجل:
+ * غياب/مسح/غير مرصود كما هي، والمجموع القديم بلا خانات يُعلَّم صراحة
+ * ولا يُوزَّع على الخانات تخمينًا.
+ */
+fun weekGradeText(weekGrade: WeekGrade): String = when {
+    weekGrade.isDeleted ->
+        "ممسوح (كان: ${weekGradeText(weekGrade.copy(isDeleted = false))})"
+    weekGrade.isAbsent -> "غائب (غ)"
+    weekGrade.isLegacyTotalOnly ->
+        "مجموع ${formatGrade(weekGrade.effectiveValue)}/" +
+            "${formatGrade(GradeComponent.TOTAL_MAX_SCORE)} بلا خانات"
+    !weekGrade.components.isEmpty -> componentsText(weekGrade.components)
+    else -> "غير مرصود (—)"
 }
 
 /** اسم طريقة تقريب المتوسط كما تظهر في الإعدادات. */
