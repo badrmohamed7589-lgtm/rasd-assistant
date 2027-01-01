@@ -48,11 +48,11 @@ import java.util.Locale
 @Composable
 fun BigButton(
     text: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     containerColor: Color? = null,
-    contentColor: Color? = null
+    contentColor: Color? = null,
+    onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
@@ -76,9 +76,9 @@ fun BigButton(
 @Composable
 fun BigOutlinedButton(
     text: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onClick: () -> Unit
 ) {
     OutlinedButton(
         onClick = onClick,

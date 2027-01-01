@@ -53,12 +53,12 @@ object CsvExporter {
         if (data.schoolName.isNotBlank()) rows += listOf("المدرسة", data.schoolName)
         if (data.periodLabel.isNotBlank()) rows += listOf("الفترة", data.periodLabel)
         rows += listOf("النهاية العظمى", ExportFormat.maxScore(data.maxScore))
-        rows += emptyList()
+        rows.add(emptyList())
         rows += listOf("الأسبوع", "الدرجة")
         for (week in data.allowedWeeks) {
             rows += listOf("أسبوع $week", ExportFormat.cellSymbol(student.gradeOf(week)))
         }
-        rows += emptyList()
+        rows.add(emptyList())
         rows += listOf("المجموع", ExportFormat.sum(result.sum))
         rows += listOf(
             ExportFormat.averageLabel(data.allowedWeeks, data.divisor),

@@ -89,12 +89,12 @@ object XlsxExporter {
             Cell.Text("النهاية العظمى", Style.LABEL),
             Cell.Number(data.maxScore, Style.GRADE_NUMBER)
         )
-        rows += emptyList()
+        rows.add(emptyList())
         rows += listOf(Cell.Text("الأسبوع", Style.HEADER), Cell.Text("الدرجة", Style.HEADER))
         for (week in data.allowedWeeks) {
             rows += listOf(Cell.Text("أسبوع $week", Style.CENTER), gradeCell(student.gradeOf(week)))
         }
-        rows += emptyList()
+        rows.add(emptyList())
         rows += listOf(Cell.Text("المجموع", Style.LABEL), Cell.Number(result.sum, Style.GRADE_NUMBER))
         rows += listOf(
             Cell.Text(
