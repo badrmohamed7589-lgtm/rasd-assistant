@@ -160,7 +160,7 @@ object AppCommandParser {
             }
         }
         // تقريب
-        if (tokens.any { it.startsWith("تقريب") || it == "قرب" }) {
+        if (tokens.any { it.contains("تقريب") || it == "قرب" }) {
             return when {
                 tokens.any { it in setOf("نص", "النص") } ->
                     AppCommand.SetRounding(AverageRounding.HALF)
