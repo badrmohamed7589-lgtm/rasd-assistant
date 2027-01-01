@@ -392,6 +392,13 @@ object GradeImportParser {
                 kind = gradeKindOf(bottomNorm)
                 headerForWeek = bottomNorm
             }
+            if (kind == null && extractWeek(bottomNorm) != null &&
+                gradeKindOf(bottomNorm) == null
+            ) {
+                // عنوان «أسبوع N» وحده = مجموع ذلك الأسبوع.
+                kind = ImportColumnKind.WEEK_TOTAL
+                headerForWeek = bottomNorm
+            }
             if (kind == null && bottomHeader.isEmpty() && extractWeek(topNorm) != null) {
                 // عنوان أسبوع وحده فوق عمود فارغ العنوان = مجموع الأسبوع.
                 kind = ImportColumnKind.WEEK_TOTAL

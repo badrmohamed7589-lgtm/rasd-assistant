@@ -290,7 +290,7 @@ jobs:
           api-level: 34
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 4096
           disable-animations: true
           script: ./gradlew connectedEgyDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.rasd.assistant.VoicePipelineTest
       - name: رفع تقارير اختبار الصوت عند الفشل
