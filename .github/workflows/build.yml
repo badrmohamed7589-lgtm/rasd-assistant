@@ -284,6 +284,12 @@ jobs:
           espeak-ng -v ar -s 130 -w /tmp/voice_raw.wav "سجل أحمد الأسبوع خمسة تمنتاشر"
           ffmpeg -y -loglevel error -i /tmp/voice_raw.wav -ar 16000 -ac 1 -sample_fmt s16 app/src/androidTest/assets/voice_command.wav
           ls -l app/src/androidTest/assets/voice_command.wav
+      - name: تفعيل KVM للمحاكي
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
       - name: تشغيل اختبار الصوت على محاكي
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -292,6 +298,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 4096
           disable-animations: true
+          disable-linux-hw-accel: false
           script: ./gradlew connectedEgyDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.rasd.assistant.VoicePipelineTest
       - name: رفع تقارير اختبار الصوت عند الفشل
         if: failure()

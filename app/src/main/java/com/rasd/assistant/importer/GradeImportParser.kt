@@ -462,12 +462,12 @@ object GradeImportParser {
         }
 
         if (unknownHeaders.isNotEmpty()) {
-            warnings += ImportIssue(
-                ImportIssueCode.COLUMN_IGNORED, ImportIssueSeverity.WARNING,
-                "أعمدة غير معروفة تُركت دون استيراد: " +
-                    unknownHeaders.take(5).joinToString("، ") { "«$it»" } +
-                    if (unknownHeaders.size > 5) " وغيرها" else ""
-            )
+            for (header in unknownHeaders) {
+                warnings += ImportIssue(
+                    ImportIssueCode.COLUMN_IGNORED, ImportIssueSeverity.WARNING,
+                    "عمود غير معروف «$header» تُرك دون استيراد."
+                )
+            }
         }
         if (usedSequentialWeeks && gradeColumns > 0) {
             warnings += ImportIssue(
