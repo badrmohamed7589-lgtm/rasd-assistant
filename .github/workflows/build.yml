@@ -299,9 +299,15 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -memory 4096
           disable-animations: true
           disable-linux-hw-accel: false
-          script: ./gradlew connectedEgyDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.rasd.assistant.VoicePipelineTest
-      - name: رفع تقارير اختبار الصوت عند الفشل
-        if: failure()
+          script: |
+            ./gradlew connectedEgyDebugAndroidTest --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.rasd.assistant.VoicePipelineTest
+            status=$?
+            echo "===== rasd_voice_test logcat ====="
+            adb logcat -d -s rasd_voice_test:I '*:S' || true
+            grep -R "VOICE_TEST_" app/build/outputs/androidTest-results/ app/build/reports/androidTests/ 2>/dev/null || true
+            exit $status
+      - name: رفع تقارير اختبار الصوت
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: voice-test-reports-${{ github.sha }}
