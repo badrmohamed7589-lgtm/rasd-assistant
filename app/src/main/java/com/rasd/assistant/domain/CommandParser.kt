@@ -104,7 +104,7 @@ object CommandParser {
     private val recordVerbs = setOf("سجل", "رصد", "حط", "اكتب", "دخل")
     private val retrieveVerbs = setOf("هات", "رجع", "اعرض", "شوف", "قولي", "جيب")
     private val confirmWords = setOf("ايوه", "ايوا", "تمام", "احفظ", "صح", "موافق", "اوكي")
-    private val rejectWords = setOf("لا", "الغاء", "بلاش")
+    private val rejectWords = setOf("لا", "الغاء", "الغا", "بلاش")
     private val absenceWords = setOf("غياب", "الغياب", "غايب")
     private val zeroContextWords = setOf("مفيش", "شرطه", "داش")
     private val massMarkers = setOf(

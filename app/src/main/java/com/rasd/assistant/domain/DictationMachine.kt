@@ -165,7 +165,7 @@ object DictationMachine {
             joined == "قف" || joined == "وقف" || joined == "استني" ||
                 joined == "استنى" -> DictationEvent.Pause
             joined == "كمل" || joined == "كمل من مكانك" -> DictationEvent.Resume
-            joined == "انهاء" || joined == "خلصنا" || joined == "انتهينا" -> DictationEvent.Finish
+            joined == "انهاء" || joined == "انها" || joined == "خلصنا" || joined == "انتهينا" -> DictationEvent.Finish
             joined == "من الاول" || joined == "ابدا من الاول" ||
                 joined == "ابدأ من الأول" -> DictationEvent.Restart
             else -> null

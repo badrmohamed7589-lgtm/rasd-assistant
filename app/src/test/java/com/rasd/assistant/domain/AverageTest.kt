@@ -3,7 +3,6 @@ package com.rasd.assistant.domain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 class AverageTest {
@@ -75,13 +74,11 @@ class AverageTest {
     }
 
     @Test
-    fun `أسبوع غير مسموح في الخريطة خطأ صريح`() {
-        try {
-            AverageCalculator.compute(mapOf(6 to GradeState.Recorded(10.0)))
-            fail("كان يجب رفض الأسبوع 6")
-        } catch (expected: IllegalArgumentException) {
-            // متوقع
-        }
+    fun `أسبوع غير مسموح في الخريطة مستبعد لا خطأ`() {
+        // الأسابيع قابلة للتعديل: درجة أسبوع خارج القائمة محفوظة ومستبعدة
+        val result = AverageCalculator.compute(mapOf(6 to GradeState.Recorded(10.0)))
+        assertEquals(0.0, result.sum, 1e-9)
+        assertEquals(0.0, result.average, 1e-9)
     }
 
     @Test
