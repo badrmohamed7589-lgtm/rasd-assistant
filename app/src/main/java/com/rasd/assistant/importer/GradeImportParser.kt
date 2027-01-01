@@ -157,6 +157,28 @@ object GradeImportParser {
             headerRowNumber = table.rows[header.topIndex].number
             dataRows = table.rows.drop(header.dataStartIndex)
             fileIssues += header.warnings
+            // ضمان: كل عمود متجاهل بعنوان له تحذير صريح، حتى لو
+            // جاء التجاهل من مسار تصنيف لم يضف تحذيرًا.
+            val warnedColumns = header.warnings
+                .filter { it.code == ImportIssueCode.COLUMN_IGNORED }
+                .mapNotNull { it.columnIndex }.toSet()
+            val warnedHeaders = header.warnings
+                .filter { it.code == ImportIssueCode.COLUMN_IGNORED }
+                .map { it.messageAr }
+            for (col in columns) {
+                if (col.kind == ImportColumnKind.IGNORED &&
+                    col.header.isNotBlank() &&
+                    col.index !in warnedColumns &&
+                    warnedHeaders.none { it.contains(col.header) }
+                ) {
+                    fileIssues += ImportIssue(
+                        ImportIssueCode.COLUMN_IGNORED,
+                        ImportIssueSeverity.WARNING,
+                        "عمود «${col.header}» تُرك دون استيراد.",
+                        columnIndex = col.index, rawValue = col.header
+                    )
+                }
+            }
         } else {
             val fallback = noHeaderFallback(nonBlankRows, options)
             if (fallback == null) {
