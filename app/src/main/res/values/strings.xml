@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مساعد الرصد الصوتي</string>
+    <string name="mic_permission_rationale">الميكروفون لرصد الدرجات بالصوت فقط، وكل شيء يعمل على جهازك بلا إنترنت. لو رفضت، تقدر تدخل كل حاجة بالكيبورد.</string>
+</resources>

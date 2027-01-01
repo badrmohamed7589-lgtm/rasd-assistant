@@ -1,0 +1,250 @@
+# بناء «مساعد الرصد الصوتي»: اختبارات + APK egy/lite موقّع + أدلة أوفلاين.
+#
+# أول تشغيل إلزاميًا يدوي بوضع التثبيت (pin_models=true) لأن بصمات الموديلات
+# في models.lock.json غير مثبّتة بعد؛ أي بناء عادي قبل التثبيت يفشل عمدًا في
+# خطوة fetch-models. بعد نسخ البصمات من artifact التثبيت إلى models.lock.json
+# والالتزام بها، تعمل كل البناءات العادية وتتحقق من البصمة قبل البناء.
+#
+# التوقيع: إن وُجد secret ‏KEYSTORE_BASE64 (ومعه KEYSTORE_PASSWORD وKEY_ALIAS
+# وKEY_PASSWORD) يُستخدم. وإلا يُولَّد مفتاح داخل CI ويُسلَّم كـartifact مع
+# كلمة مروره — تحذير: احفظه فورًا في مكان آمن؛ بدونه لا يمكن تحديث التطبيق
+# المثبّت بهذا المفتاح، وكل تشغيل CI لاحق بلا secrets يولّد مفتاحًا مختلفًا.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pin_models:
+        description: "وضع تثبيت بصمات الموديلات (أول تشغيل فقط، لا يُصدر Release)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # لإرفاق APK بـRelease عند وسم v* فقط
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIN_MODELS: ${{ (github.event_name == 'workflow_dispatch' && inputs.pin_models) && '1' || '0' }}
+  NDK_VERSION: "27.0.12077973"
+  BUILD_TOOLS_VERSION: "35.0.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle (مع كاش)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: تثبيت NDK 27 وCMake ومنصة أندرويد
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: توليد غلاف Gradle الحقيقي (لا Java محليًا عند المطوّر)
+        run: |
+          gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: تنزيل الموديلات والتحقق من SHA256 قبل البناء
+        run: |
+          chmod +x scripts/fetch-models.sh
+          scripts/fetch-models.sh
+
+      - name: رفع بصمات التثبيت (وضع pin فقط)
+        if: env.PIN_MODELS == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: models-lock-pinned
+          path: models.lock.pinned.json
+          if-no-files-found: error
+
+      - name: تحذير وضع التثبيت
+        if: env.PIN_MODELS == '1'
+        run: |
+          echo "::warning::هذا بناء تثبيت بصمات: انسخ قيم models.lock.pinned.json إلى models.lock.json والتزم بها. لا تُصدر هذه الـAPK للمستخدمين قبل التثبيت."
+
+      - name: تجهيز مفتاح التوقيع (secrets أو توليد في CI)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > signing/release.keystore
+            KS_PASS="$KEYSTORE_PASSWORD_SECRET"
+            KEY_ALIAS="${KEY_ALIAS_SECRET:-rasd}"
+            KEY_PASS="${KEY_PASSWORD_SECRET:-$KS_PASS}"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            echo "التوقيع بمفتاح من secrets."
+          else
+            KS_PASS="$(openssl rand -base64 24)"
+            echo "::add-mask::$KS_PASS"
+            KEY_ALIAS="rasd"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore signing/release.keystore \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Rasd Assistant, O=Badr, C=EG"
+            cat > signing/KEYSTORE_WARNING_AR.txt <<EOF
+          تحذير: هذا مفتاح توقيع وُلّد داخل CI لأن secrets التوقيع غير موجودة.
+          كلمة مرور المفتاح والمخزن: $KS_PASS
+          الاسم المستعار (alias): $KEY_ALIAS
+          احفظ هذا الملف والمفتاح فورًا في مكان آمن خارج GitHub، ثم ضع المفتاح
+          في secrets ‏(KEYSTORE_BASE64 وKEYSTORE_PASSWORD وKEY_ALIAS وKEY_PASSWORD)
+          حتى توقّع كل الإصدارات اللاحقة بالمفتاح نفسه. فقدانه يعني أن التطبيق
+          المثبّت به لا يقبل أي تحديث موقّع بمفتاح آخر.
+          EOF
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::وُلّد مفتاح توقيع داخل CI؛ حمّل artifact ‏rasd-generated-keystore واحفظه فورًا."
+          fi
+          # متغيرات يقرأها تكامل Gradle إن وُجد؛ وإن لم يوجد يوقّع apksigner لاحقًا.
+          {
+            echo "RASD_KEYSTORE_PATH=$PWD/signing/release.keystore"
+            echo "RASD_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "RASD_KEY_ALIAS=$KEY_ALIAS"
+            echo "RASD_KEY_PASSWORD=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: تسليم المفتاح المولّد كـartifact (عند التوليد فقط)
+        if: steps.signing.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rasd-generated-keystore
+          path: |
+            signing/release.keystore
+            signing/KEYSTORE_WARNING_AR.txt
+          if-no-files-found: error
+
+      - name: اختبارات الوحدة (egy + lite)
+        run: ./gradlew testEgyReleaseUnitTest testLiteReleaseUnitTest --stacktrace
+
+      - name: بناء نسختي egy وlite
+        run: ./gradlew assembleEgyRelease assembleLiteRelease --stacktrace
+
+      - name: توقيع وتجميع وفحص الـAPK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          AAPT="${ANDROID_SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}/aapt"
+
+          for flavor in egy lite; do
+            apk="$(find "app/build/outputs/apk/${flavor}/release" -name '*.apk' | head -n 1)"
+            if [ -z "$apk" ]; then
+              echo "خطأ: لم يُعثر على APK لنسخة ${flavor}" >&2
+              find app/build/outputs/apk -name '*.apk' >&2 || true
+              exit 1
+            fi
+            out="dist/rasd-${flavor}-release.apk"
+            case "$apk" in
+              *unsigned*)
+                "$APKSIGNER" sign \
+                  --ks "$RASD_KEYSTORE_PATH" \
+                  --ks-pass "env:RASD_KEYSTORE_PASSWORD" \
+                  --ks-key-alias "$RASD_KEY_ALIAS" \
+                  --key-pass "env:RASD_KEY_PASSWORD" \
+                  --out "$out" "$apk"
+                ;;
+              *)
+                cp "$apk" "$out"
+                ;;
+            esac
+
+            echo "===== ${flavor}: التحقق من التوقيع ====="
+            "$APKSIGNER" verify --verbose "$out"
+
+            echo "===== ${flavor}: الحجم والبصمة ====="
+            size_bytes="$(stat -c%s "$out")"
+            echo "الحجم: ${size_bytes} بايت ($((size_bytes / 1024 / 1024)) MiB تقريبًا)"
+            sha256sum "$out"
+
+            echo "===== ${flavor}: الموديل داخل الـAPK؟ ====="
+            if ! unzip -l "$out" | grep -E 'assets/models/.*\.bin'; then
+              echo "خطأ: ملف الموديل غير موجود داخل APK نسخة ${flavor}" >&2
+              exit 1
+            fi
+
+            echo "===== ${flavor}: الأذونات (دليل أوفلاين) ====="
+            "$AAPT" dump permissions "$out" | tee "dist/permissions-${flavor}.txt"
+            if grep -q 'android.permission.INTERNET' "dist/permissions-${flavor}.txt"; then
+              echo "خطأ قاتل: إذن INTERNET موجود؛ التطبيق يجب أن يكون أوفلاين 100%" >&2
+              exit 1
+            fi
+            echo "لا إذن INTERNET ✓"
+          done
+
+          (cd dist && sha256sum rasd-*-release.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: رفع APK والأدلة كـartifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rasd-apks-${{ github.sha }}
+          path: |
+            dist/rasd-egy-release.apk
+            dist/rasd-lite-release.apk
+            dist/SHA256SUMS.txt
+            dist/permissions-egy.txt
+            dist/permissions-lite.txt
+          if-no-files-found: error
+
+      - name: رفع تقارير الاختبارات عند الفشل
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ github.sha }}
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          if-no-files-found: ignore
+
+      - name: إرفاق APK بـRelease عند وسم v*
+        if: startsWith(github.ref, 'refs/tags/v') && env.PIN_MODELS != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --title "مساعد الرصد الصوتي $tag" \
+              --notes "نسخة egy بالموديل المصري المضبوط (افتراضية)، ونسخة lite الخفيفة. راجع INSTALL_AR.md وKNOWN_LIMITS.md وSHA256SUMS.txt قبل التثبيت."
+          fi
+          gh release upload "$tag" \
+            dist/rasd-egy-release.apk \
+            dist/rasd-lite-release.apk \
+            dist/SHA256SUMS.txt \
+            --clobber

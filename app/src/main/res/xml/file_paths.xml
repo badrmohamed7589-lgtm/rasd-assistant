@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- مسارات FileProvider لمشاركة ملفات التصدير من الكاش فقط.
+     يُربط في AndroidManifest بمزوّد سلطته ${applicationId}.fileprovider
+     ومورد android.support.FILE_PROVIDER_PATHS يشير إلى @xml/file_paths. -->
+<paths>
+    <cache-path name="exports" path="exports/" />
+</paths>

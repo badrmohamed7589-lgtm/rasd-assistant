@@ -1,0 +1,21 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+
+# موديلات whisper: تُنزَّل في CI من models.lock.json، لا تُحفظ في المستودع
+app/src/egy/assets/models/*.bin
+app/src/lite/assets/models/*.bin
+
+# توقيع وأسرار: لا تُرفع أبدًا
+keystore.properties
+*.keystore
+*.jks
+signing/
+
+# نواتج CI المحلية
+dist/
+models.lock.pinned.json
