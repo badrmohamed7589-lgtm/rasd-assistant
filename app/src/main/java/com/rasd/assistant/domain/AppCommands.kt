@@ -144,11 +144,14 @@ object AppCommandParser {
         if (tokens.any { it in addVerbs } && tokens.any { it.startsWith("اسبوع") || it == "الاسبوع" }) {
             numberAfter("اسبوع", "الاسبوع")?.let { return AppCommand.AddWeek(it) }
         }
-        if (tokens.any { it in deleteVerbs } && tokens.any { it.startsWith("اسبوع") || it == "الاسبوع" }) {
+        if (tokens.any { it in deleteVerbs } &&
+            tokens.any { it.startsWith("اسبوع") || it == "الاسبوع" } &&
+            tokens.none { it in setOf("درجه", "الدرجه") }
+        ) {
             numberAfter("اسبوع", "الاسبوع")?.let { return AppCommand.RemoveWeek(it) }
         }
         // مقسوم عليه
-        if (tokens.any { it.startsWith("مقسوم") || it == "اقسم" || it == "القسمة" || it == "قسمه" }) {
+        if (tokens.any { it.contains("مقسوم") || it == "اقسم" || it == "قسمه" }) {
             if (tokens.any { it in setOf("تلقائي", "تلقائيا", "التلقائي") }) {
                 return AppCommand.SetDivisor(null)
             }
