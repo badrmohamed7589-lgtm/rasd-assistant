@@ -14,7 +14,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -53,12 +53,12 @@ jobs:
       - name: Gradle (مع كاش)
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
+      # Android SDK مثبّت مسبقًا على ubuntu-latest؛ setup-android@v3 يفشل
+      # لأنه يطلب حزمة tools المهجورة من sdkmanager الحديث.
       - name: تثبيت NDK 27 وCMake ومنصة أندرويد
         run: |
           set -euo pipefail
+          export PATH="${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${ANDROID_SDK_ROOT}/platform-tools:$PATH"
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager \
             "platforms;android-35" \
